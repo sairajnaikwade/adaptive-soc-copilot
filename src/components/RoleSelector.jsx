@@ -1,7 +1,7 @@
 import React from 'react';
 import { Shield, Users, User } from 'lucide-react';
 
-const ROLES = [
+const ALL_ROLES = [
   {
     id: 'super-admin',
     icon: Shield,
@@ -22,12 +22,31 @@ const ROLES = [
   },
 ];
 
-export default function RoleSelector({ selectedRole, onSelectRole }) {
+/**
+ * RoleSelector
+ *
+ * Props:
+ *   selectedRole : string
+ *   onSelectRole : (id: string) => void
+ *   roles        : string[] | undefined — optional list of role IDs to display.
+ *                  Defaults to all three roles when omitted.
+ */
+export default function RoleSelector({ selectedRole, onSelectRole, roles }) {
+  const visibleRoles = roles
+    ? ALL_ROLES.filter((r) => roles.includes(r.id))
+    : ALL_ROLES;
+
+  const isTwoCol = visibleRoles.length === 2;
+
   return (
     <div className="role-section">
       <p className="role-section-label">Select Role</p>
-      <div className="role-cards" role="group" aria-label="Select your role">
-        {ROLES.map((role) => {
+      <div
+        className={`role-cards${isTwoCol ? ' two-col' : ''}`}
+        role="group"
+        aria-label="Select your role"
+      >
+        {visibleRoles.map((role) => {
           const isSelected = selectedRole === role.id;
           const Icon = role.icon;
           return (

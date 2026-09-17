@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+﻿import React, { useState, useEffect } from 'react';
 import {
   Shield,
   Mail,
@@ -7,30 +7,116 @@ import {
   EyeOff,
   ArrowRight,
   Check,
+  RotateCcw,
+  ArrowLeft,
+  KeyRound,
 } from 'lucide-react';
 import RoleSelector from './RoleSelector';
 import LoginInput from './LoginInput';
+import OtpInput from './OtpInput';
 import logoImg from '../assets/images/soc-copilot-logo.png';
 import mapImg from '../assets/images/cyber-world-map.png';
+import {
+  loginRequest,
+  verifyOtpRequest,
+  resendOtpRequest,
+  forgotPasswordRequest,
+  verifyResetOtpRequest,
+  resetPasswordRequest,
+  saveSession,
+  getRememberedEmail,
+  clearRememberedEmail,
+} from '../services/authApi';
 
-export default function LoginContainer() {
-  const [selectedRole, setSelectedRole] = useState('super-admin');
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
+/**
+ * LoginContainer
+ *
+ * Props:
+ *   mode : 'super-admin' | 'client'
+ *
+ * Auth phases:
+ *   'credentials'   — Email + Password
+ *   'otp'           — 4-digit LOGIN OTP
+ *   'forgot-email'  — Enter email for password reset
+ *   'forgot-otp'    — 4-digit PASSWORD_RESET OTP
+ *   'forgot-reset'  — New password + Confirm
+ *
+ * Remember Me:
+ *   ONLY saves the email address to localStorage.
+ *   Does NOT bypass password, OTP, or create a persistent session.
+ */
+export default function LoginContainer({ mode = 'client' }) {
+  const isSuperAdmin = mode === 'super-admin';
+
+  // ---- Form state ----
+  const [selectedRole, setSelectedRole] = useState(isSuperAdmin ? 'super-admin' : 'admin');
+  const [email, setEmail]               = useState('');
+  const [password, setPassword]         = useState('');
+  const [otp, setOtp]                   = useState('');
   const [showPassword, setShowPassword] = useState(false);
-  const [rememberMe, setRememberMe] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [status, setStatus] = useState(null); // { type: 'success'|'error', msg: '' }
+  const [rememberMe, setRememberMe]     = useState(false);
 
-  const handleSubmit = async (e) => {
+  // Forgot-password specific state
+  const [forgotEmail, setForgotEmail]         = useState('');
+  const [forgotOtp, setForgotOtp]             = useState('');
+  const [newPassword, setNewPassword]         = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showNewPw, setShowNewPw]             = useState(false);
+  const [showConfirmPw, setShowConfirmPw]     = useState(false);
+
+  /**
+   * Auth phases:
+   *   'credentials' | 'otp' | 'forgot-email' | 'forgot-otp' | 'forgot-reset'
+   */
+  const [phase, setPhase] = useState('credentials');
+
+  // UI state
+  const [loading, setLoading]               = useState(false);
+  const [resending, setResending]           = useState(false);
+  const [resendCooldown, setResendCooldown] = useState(0);
+  const [status, setStatus]                 = useState(null); // { type: 'success'|'error', msg: '' }
+
+  // Load remembered email on mount
+  useEffect(() => {
+    const remembered = getRememberedEmail();
+    if (remembered) {
+      setEmail(remembered);
+      setRememberMe(true);
+    }
+  }, []);
+
+  // ---- Resend cooldown timer ----
+  function startResendCooldown(seconds = 60) {
+    setResendCooldown(seconds);
+    const interval = setInterval(() => {
+      setResendCooldown((prev) => {
+        if (prev <= 1) { clearInterval(interval); return 0; }
+        return prev - 1;
+      });
+    }, 1000);
+  }
+
+  // ---- Remember Me handler ----
+  function handleRememberMeToggle() {
+    const next = !rememberMe;
+    setRememberMe(next);
+    if (!next) {
+      // User un-checked "Remember me" — clear stored email
+      clearRememberedEmail();
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Phase: credentials — Email + Password
+  // -------------------------------------------------------------------------
+  async function handleCredentialSubmit(e) {
     e.preventDefault();
 
-    // Validation
     if (!email.trim()) {
       setStatus({ type: 'error', msg: 'Please enter your email address.' });
       return;
     }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
       setStatus({ type: 'error', msg: 'Please enter a valid email address.' });
       return;
     }
@@ -42,21 +128,297 @@ export default function LoginContainer() {
     setStatus(null);
     setLoading(true);
 
-    // Simulate auth delay
-    await new Promise((r) => setTimeout(r, 1800));
+    try {
+      const loginType = isSuperAdmin ? 'super-admin' : 'client';
+      const { ok, data } = await loginRequest(email.trim(), password, loginType);
 
-    setLoading(false);
-    setStatus({
-      type: 'success',
-      msg: `Signed in as ${selectedRole.replace('-', ' ')}. Redirecting...`,
-    });
-  };
+      if (ok && data.success) {
+        setPhase('otp');
+        setOtp('');
+        setStatus({ type: 'success', msg: data.message || 'A 4-digit code has been sent to your email.' });
+        startResendCooldown(60);
+      } else {
+        setStatus({ type: 'error', msg: data.error || 'Invalid email or password.' });
+      }
+    } catch {
+      setStatus({ type: 'error', msg: 'Network error. Please check your connection and try again.' });
+    } finally {
+      setLoading(false);
+    }
+  }
 
+  // -------------------------------------------------------------------------
+  // Phase: otp — Login OTP
+  // -------------------------------------------------------------------------
+  async function handleOtpSubmit(e) {
+    e.preventDefault();
+
+    const cleanOtp = otp.replace(/\D/g, '');
+    if (cleanOtp.length !== 4) {
+      setStatus({ type: 'error', msg: 'Please enter the complete 4-digit verification code.' });
+      return;
+    }
+
+    setStatus(null);
+    setLoading(true);
+
+    try {
+      const { ok, data } = await verifyOtpRequest(email.trim(), cleanOtp);
+
+      if (ok && data.success && data.authenticated) {
+        // Persist email if "Remember me" is checked
+        saveSession(data.accessToken, data.user, rememberMe);
+
+        setStatus({ type: 'success', msg: `Signed in as ${data.user.role.replace('_', ' ')}. Redirecting…` });
+
+        setTimeout(() => {
+          const role = data.user.role;
+          if (role === 'SUPER_ADMIN') {
+            window.location.href = '/super-admin/dashboard';
+          } else {
+            window.location.href = '/dashboard';
+          }
+        }, 1200);
+      } else {
+        const msg = data.error || 'Invalid OTP. Please try again.';
+        if (data.expired || data.maxAttemptsExceeded) {
+          setPhase('credentials');
+          setOtp('');
+        }
+        setStatus({ type: 'error', msg });
+      }
+    } catch {
+      setStatus({ type: 'error', msg: 'Network error. Please check your connection and try again.' });
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Resend OTP (LOGIN purpose)
+  // -------------------------------------------------------------------------
+  async function handleResendOtp() {
+    if (resendCooldown > 0 || resending) return;
+    setResending(true);
+    setStatus(null);
+
+    try {
+      const { ok, data } = await resendOtpRequest(email.trim(), 'LOGIN');
+      if (ok && data.success) {
+        setOtp('');
+        setStatus({ type: 'success', msg: 'A new 4-digit code has been sent to your email.' });
+        startResendCooldown(data.retryAfterSeconds || 60);
+      } else {
+        setStatus({ type: 'error', msg: data.error || 'Failed to resend OTP. Please try again.' });
+        if (data.retryAfterSeconds) startResendCooldown(data.retryAfterSeconds);
+      }
+    } catch {
+      setStatus({ type: 'error', msg: 'Network error. Please try again.' });
+    } finally {
+      setResending(false);
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Forgot password — Step 1: submit email
+  // -------------------------------------------------------------------------
+  async function handleForgotEmailSubmit(e) {
+    e.preventDefault();
+
+    if (!forgotEmail.trim()) {
+      setStatus({ type: 'error', msg: 'Please enter your email address.' });
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(forgotEmail.trim())) {
+      setStatus({ type: 'error', msg: 'Please enter a valid email address.' });
+      return;
+    }
+
+    setStatus(null);
+    setLoading(true);
+
+    try {
+      const { data } = await forgotPasswordRequest(forgotEmail.trim());
+      // Always show generic message regardless of whether email exists
+      setStatus({
+        type: 'success',
+        msg: data.message || 'If an account exists for this email, a verification code has been sent.',
+      });
+      setPhase('forgot-otp');
+      setForgotOtp('');
+      startResendCooldown(60);
+    } catch {
+      setStatus({ type: 'error', msg: 'Network error. Please check your connection and try again.' });
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Forgot password — Step 2: verify OTP
+  // -------------------------------------------------------------------------
+  async function handleForgotOtpSubmit(e) {
+    e.preventDefault();
+
+    const cleanOtp = forgotOtp.replace(/\D/g, '');
+    if (cleanOtp.length !== 4) {
+      setStatus({ type: 'error', msg: 'Please enter the complete 4-digit verification code.' });
+      return;
+    }
+
+    setStatus(null);
+    setLoading(true);
+
+    try {
+      const { ok, data } = await verifyResetOtpRequest(forgotEmail.trim(), cleanOtp);
+
+      if (ok && data.success && data.otpValid) {
+        setPhase('forgot-reset');
+        setNewPassword('');
+        setConfirmPassword('');
+        setStatus({ type: 'success', msg: 'OTP verified. Please set your new password.' });
+      } else {
+        const msg = data.error || 'Invalid OTP. Please try again.';
+        if (data.expired || data.maxAttemptsExceeded) {
+          setPhase('forgot-email');
+          setForgotOtp('');
+        }
+        setStatus({ type: 'error', msg });
+      }
+    } catch {
+      setStatus({ type: 'error', msg: 'Network error. Please check your connection and try again.' });
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Forgot password — Resend reset OTP
+  // -------------------------------------------------------------------------
+  async function handleResendResetOtp() {
+    if (resendCooldown > 0 || resending) return;
+    setResending(true);
+    setStatus(null);
+
+    try {
+      const { ok, data } = await resendOtpRequest(forgotEmail.trim(), 'PASSWORD_RESET');
+      if (ok && data.success) {
+        setForgotOtp('');
+        setStatus({ type: 'success', msg: 'A new reset code has been sent to your email.' });
+        startResendCooldown(data.retryAfterSeconds || 60);
+      } else {
+        setStatus({ type: 'error', msg: data.error || 'Failed to resend OTP. Please try again.' });
+        if (data.retryAfterSeconds) startResendCooldown(data.retryAfterSeconds);
+      }
+    } catch {
+      setStatus({ type: 'error', msg: 'Network error. Please try again.' });
+    } finally {
+      setResending(false);
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Forgot password — Step 3: reset password
+  // -------------------------------------------------------------------------
+  async function handleResetPasswordSubmit(e) {
+    e.preventDefault();
+
+    if (!newPassword) {
+      setStatus({ type: 'error', msg: 'Please enter a new password.' });
+      return;
+    }
+    if (newPassword.length < 8) {
+      setStatus({ type: 'error', msg: 'Password must be at least 8 characters.' });
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setStatus({ type: 'error', msg: 'Passwords do not match.' });
+      return;
+    }
+
+    setStatus(null);
+    setLoading(true);
+
+    try {
+      const cleanOtp = forgotOtp.replace(/\D/g, '');
+      const { ok, data } = await resetPasswordRequest(
+        forgotEmail.trim(),
+        cleanOtp,
+        newPassword,
+        confirmPassword
+      );
+
+      if (ok && data.success) {
+        setStatus({ type: 'success', msg: 'Password reset successfully! Returning to sign in…' });
+        setTimeout(() => {
+          // Pre-fill the login email with the reset email for convenience
+          setEmail(forgotEmail.trim());
+          setPassword('');
+          setForgotEmail('');
+          setForgotOtp('');
+          setNewPassword('');
+          setConfirmPassword('');
+          setPhase('credentials');
+        }, 2000);
+      } else {
+        setStatus({ type: 'error', msg: data.error || 'Password reset failed. Please try again.' });
+        if (data.error && (data.error.includes('expired') || data.error.includes('Invalid'))) {
+          // OTP expired during reset — go back to forgot-email
+          setTimeout(() => {
+            setPhase('forgot-email');
+            setForgotOtp('');
+          }, 2000);
+        }
+      }
+    } catch {
+      setStatus({ type: 'error', msg: 'Network error. Please check your connection and try again.' });
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Route the form submit to the right handler
+  // -------------------------------------------------------------------------
+  function handleSubmit(e) {
+    if (phase === 'credentials')   return handleCredentialSubmit(e);
+    if (phase === 'otp')           return handleOtpSubmit(e);
+    if (phase === 'forgot-email')  return handleForgotEmailSubmit(e);
+    if (phase === 'forgot-otp')    return handleForgotOtpSubmit(e);
+    if (phase === 'forgot-reset')  return handleResetPasswordSubmit(e);
+    e.preventDefault();
+  }
+
+  // -------------------------------------------------------------------------
+  // Button label
+  // -------------------------------------------------------------------------
+  const signInLabel = loading ? 'Please wait…'
+    : phase === 'credentials'  ? 'Continue'
+    : phase === 'otp'          ? 'Verify & Sign In'
+    : phase === 'forgot-email' ? 'Send Reset Code'
+    : phase === 'forgot-otp'   ? 'Verify Code'
+    : phase === 'forgot-reset' ? 'Reset Password'
+    : 'Continue';
+
+  // -------------------------------------------------------------------------
+  // "Back" button — only shown in forgot-password phases
+  // -------------------------------------------------------------------------
+  function handleBack() {
+    setStatus(null);
+    if (phase === 'forgot-email') { setPhase('credentials'); setForgotEmail(''); }
+    else if (phase === 'forgot-otp')   { setPhase('forgot-email'); setForgotOtp(''); }
+    else if (phase === 'forgot-reset') { setPhase('forgot-otp'); }
+  }
+
+  const isForgotPhase = phase.startsWith('forgot-');
+
+  // -------------------------------------------------------------------------
+  // Render
+  // -------------------------------------------------------------------------
   return (
     <div className="login-container" role="main">
       {/* ======= LEFT PANEL ======= */}
       <section className="left-panel" aria-label="SOC CoPilot branding">
-        {/* Logo */}
         <div className="left-logo-section">
           <img
             src={logoImg}
@@ -75,7 +437,6 @@ export default function LoginContainer() {
           </div>
         </div>
 
-        {/* World Map */}
         <div className="left-map-section">
           <div className="left-map-glow" />
           <img
@@ -86,7 +447,6 @@ export default function LoginContainer() {
           />
         </div>
 
-        {/* Footer */}
         <div className="left-footer">
           <Shield size={10} color="var(--text-muted)" />
           <p>© 2025 SOC CoPilot. All rights reserved.</p>
@@ -97,67 +457,253 @@ export default function LoginContainer() {
       <section className="right-panel" aria-label="Sign in form">
         {/* Header */}
         <header className="right-header">
-          <h1>Welcome Back!</h1>
-          <p>Sign in to continue to your account</p>
+          {isForgotPhase ? (
+            <>
+              <h1>Reset Password</h1>
+              <p>
+                {phase === 'forgot-email' && 'Enter your registered email to receive a reset code.'}
+                {phase === 'forgot-otp'   && 'Enter the 4-digit code sent to your email.'}
+                {phase === 'forgot-reset' && 'Choose a strong new password.'}
+              </p>
+            </>
+          ) : (
+            <>
+              <h1>Welcome Back!</h1>
+              <p>Sign in to continue to your account</p>
+            </>
+          )}
         </header>
 
+        {/* Super Admin Badge */}
+        {isSuperAdmin && !isForgotPhase && (
+          <div className="super-admin-badge" role="status" aria-label="Super Admin login">
+            <div className="super-admin-badge-icon">
+              <Shield size={16} strokeWidth={1.8} />
+            </div>
+            <div className="super-admin-badge-body">
+              <div className="super-admin-badge-text">Super Admin</div>
+              <div className="super-admin-badge-sub">SOC CoPilot Platform Administrator</div>
+            </div>
+          </div>
+        )}
+
         {/* Role Selector */}
-        <RoleSelector selectedRole={selectedRole} onSelectRole={setSelectedRole} />
+        {!isSuperAdmin && phase === 'credentials' && (
+          <RoleSelector
+            selectedRole={selectedRole}
+            onSelectRole={setSelectedRole}
+            roles={['admin', 'analyst']}
+          />
+        )}
+
+        {/* Reset Password icon header for forgot phases */}
+        {isForgotPhase && (
+          <div className="super-admin-badge" role="status" style={{ marginBottom: 14 }}>
+            <div className="super-admin-badge-icon">
+              <KeyRound size={16} strokeWidth={1.8} />
+            </div>
+            <div className="super-admin-badge-body">
+              <div className="super-admin-badge-text">Password Reset</div>
+              <div className="super-admin-badge-sub">
+                {phase === 'forgot-email' && 'Step 1 of 3 — Enter email'}
+                {phase === 'forgot-otp'   && 'Step 2 of 3 — Enter OTP'}
+                {phase === 'forgot-reset' && 'Step 3 of 3 — Set new password'}
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Form */}
         <form className="form-section" onSubmit={handleSubmit} noValidate>
-          {/* Email */}
-          <LoginInput
-            id="email-input"
-            label="Email Address"
-            type="email"
-            placeholder="Enter your email"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            iconLeft={<Mail size={15} strokeWidth={1.8} />}
-          />
 
-          {/* Password */}
-          <LoginInput
-            id="password-input"
-            label="Password"
-            type={showPassword ? 'text' : 'password'}
-            placeholder="Enter your password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            iconLeft={<Lock size={15} strokeWidth={1.8} />}
-            iconRight={
-              showPassword
-                ? <EyeOff size={15} strokeWidth={1.8} />
-                : <Eye size={15} strokeWidth={1.8} />
-            }
-            onIconRightClick={() => setShowPassword((v) => !v)}
-          />
+          {/* ---- CREDENTIALS PHASE ---- */}
+          {phase === 'credentials' && (
+            <>
+              <LoginInput
+                id="email-input"
+                label="Email Address"
+                type="email"
+                placeholder="Enter your email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                iconLeft={<Mail size={15} strokeWidth={1.8} />}
+              />
+              <LoginInput
+                id="password-input"
+                label="Password"
+                type={showPassword ? 'text' : 'password'}
+                placeholder="Enter your password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                iconLeft={<Lock size={15} strokeWidth={1.8} />}
+                iconRight={
+                  showPassword
+                    ? <EyeOff size={15} strokeWidth={1.8} />
+                    : <Eye size={15} strokeWidth={1.8} />
+                }
+                onIconRightClick={() => setShowPassword((v) => !v)}
+              />
+            </>
+          )}
 
-          {/* Remember me + Forgot */}
-          <div className="remember-row">
-            <button
-              type="button"
-              className="remember-label"
-              id="remember-me-toggle"
-              onClick={() => setRememberMe((v) => !v)}
-              aria-pressed={rememberMe}
-            >
-              <span className={`remember-checkbox${rememberMe ? ' checked' : ''}`}>
-                {rememberMe && <Check size={10} strokeWidth={3} />}
-              </span>
-              <span className="remember-text">Remember me</span>
-            </button>
-            <a
-              href="#"
-              id="forgot-password-link"
-              className="forgot-link"
-              onClick={(e) => { e.preventDefault(); }}
-              aria-label="Forgot password"
-            >
-              Forgot password?
-            </a>
-          </div>
+          {/* ---- OTP PHASE (Login) ---- */}
+          {phase === 'otp' && (
+            <>
+              <OtpInput value={otp} onChange={setOtp} disabled={loading} />
+
+              <div style={{ textAlign: 'right', marginTop: '-4px' }}>
+                <button
+                  type="button"
+                  className="forgot-link"
+                  onClick={handleResendOtp}
+                  disabled={resendCooldown > 0 || resending}
+                  style={{ opacity: resendCooldown > 0 ? 0.5 : 1, cursor: resendCooldown > 0 ? 'default' : 'pointer' }}
+                  aria-label="Resend verification code"
+                >
+                  {resending ? (
+                    'Sending…'
+                  ) : resendCooldown > 0 ? (
+                    `Resend in ${resendCooldown}s`
+                  ) : (
+                    <>
+                      <RotateCcw size={11} style={{ display: 'inline', marginRight: 4 }} />
+                      Resend OTP
+                    </>
+                  )}
+                </button>
+              </div>
+            </>
+          )}
+
+          {/* ---- FORGOT EMAIL PHASE ---- */}
+          {phase === 'forgot-email' && (
+            <LoginInput
+              id="forgot-email-input"
+              label="Registered Email"
+              type="email"
+              placeholder="Enter your registered email"
+              value={forgotEmail}
+              onChange={(e) => setForgotEmail(e.target.value)}
+              iconLeft={<Mail size={15} strokeWidth={1.8} />}
+            />
+          )}
+
+          {/* ---- FORGOT OTP PHASE ---- */}
+          {phase === 'forgot-otp' && (
+            <>
+              <OtpInput value={forgotOtp} onChange={setForgotOtp} disabled={loading} />
+
+              <div style={{ textAlign: 'right', marginTop: '-4px' }}>
+                <button
+                  type="button"
+                  className="forgot-link"
+                  onClick={handleResendResetOtp}
+                  disabled={resendCooldown > 0 || resending}
+                  style={{ opacity: resendCooldown > 0 ? 0.5 : 1, cursor: resendCooldown > 0 ? 'default' : 'pointer' }}
+                  aria-label="Resend reset code"
+                >
+                  {resending ? (
+                    'Sending…'
+                  ) : resendCooldown > 0 ? (
+                    `Resend in ${resendCooldown}s`
+                  ) : (
+                    <>
+                      <RotateCcw size={11} style={{ display: 'inline', marginRight: 4 }} />
+                      Resend Code
+                    </>
+                  )}
+                </button>
+              </div>
+            </>
+          )}
+
+          {/* ---- FORGOT RESET PHASE ---- */}
+          {phase === 'forgot-reset' && (
+            <>
+              <LoginInput
+                id="new-password-input"
+                label="New Password"
+                type={showNewPw ? 'text' : 'password'}
+                placeholder="Minimum 8 characters"
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                iconLeft={<Lock size={15} strokeWidth={1.8} />}
+                iconRight={
+                  showNewPw
+                    ? <EyeOff size={15} strokeWidth={1.8} />
+                    : <Eye size={15} strokeWidth={1.8} />
+                }
+                onIconRightClick={() => setShowNewPw((v) => !v)}
+              />
+              <LoginInput
+                id="confirm-password-input"
+                label="Confirm New Password"
+                type={showConfirmPw ? 'text' : 'password'}
+                placeholder="Re-enter new password"
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                iconLeft={<Lock size={15} strokeWidth={1.8} />}
+                iconRight={
+                  showConfirmPw
+                    ? <EyeOff size={15} strokeWidth={1.8} />
+                    : <Eye size={15} strokeWidth={1.8} />
+                }
+                onIconRightClick={() => setShowConfirmPw((v) => !v)}
+              />
+            </>
+          )}
+
+          {/* ---- REMEMBER ME + FORGOT LINK (credentials phase only) ---- */}
+          {phase === 'credentials' && (
+            <div className="remember-row">
+              <button
+                type="button"
+                className="remember-label"
+                id="remember-me-toggle"
+                onClick={handleRememberMeToggle}
+                aria-pressed={rememberMe}
+                title="Remember my email address on this device"
+              >
+                <span className={`remember-checkbox${rememberMe ? ' checked' : ''}`}>
+                  {rememberMe && <Check size={10} strokeWidth={3} />}
+                </span>
+                <span className="remember-text">Remember me</span>
+              </button>
+              <a
+                href="#"
+                id="forgot-password-link"
+                className="forgot-link"
+                onClick={(e) => {
+                  e.preventDefault();
+                  setStatus(null);
+                  setForgotEmail(email.trim()); // pre-fill from login email if available
+                  setForgotOtp('');
+                  setNewPassword('');
+                  setConfirmPassword('');
+                  setPhase('forgot-email');
+                }}
+                aria-label="Forgot password"
+              >
+                Forgot password?
+              </a>
+            </div>
+          )}
+
+          {/* ---- BACK BUTTON (forgot phases) ---- */}
+          {isForgotPhase && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 2 }}>
+              <button
+                type="button"
+                className="forgot-link"
+                onClick={handleBack}
+                aria-label="Go back"
+                style={{ display: 'flex', alignItems: 'center', gap: 4 }}
+              >
+                <ArrowLeft size={11} style={{ display: 'inline' }} />
+                Back
+              </button>
+            </div>
+          )}
 
           {/* Status message */}
           {status && (
@@ -166,48 +712,30 @@ export default function LoginContainer() {
             </div>
           )}
 
-          {/* Sign In Button */}
+          {/* Submit Button */}
           <button
             type="submit"
             id="sign-in-btn"
             className={`signin-btn${loading ? ' loading' : ''}`}
             disabled={loading}
-            aria-label="Sign in to SOC CoPilot"
+            aria-label="Submit"
           >
             {loading ? (
               <>
                 <span className="spinner" />
-                <span>Signing In...</span>
+                <span>Please wait…</span>
               </>
             ) : (
               <>
-                <span>Sign In</span>
+                <span>{signInLabel}</span>
                 <ArrowRight size={16} strokeWidth={2.2} />
               </>
             )}
           </button>
         </form>
 
-        {/* Divider */}
-        <div className="divider" style={{ margin: '10px 0' }}>
-          <div className="divider-line" />
-          <span className="divider-text">— &nbsp;Super Admin / Admin Only&nbsp; —</span>
-          <div className="divider-line" />
-        </div>
-
-        {/* OTP Info Box */}
-        <div className="otp-box">
-          <span className="otp-icon">
-            <Mail size={15} strokeWidth={1.8} />
-          </span>
-          <p className="otp-text">
-            After signing in, a <span className="otp-highlight">6-digit OTP</span> will be sent
-            to your registered email address.
-          </p>
-        </div>
-
         {/* Terms Footer */}
-        <p className="terms-footer" style={{ marginTop: '10px' }}>
+        <p className="terms-footer" style={{ marginTop: '12px' }}>
           By signing in, you agree to our{' '}
           <a href="#" id="terms-link" className="terms-link" onClick={(e) => e.preventDefault()}>
             Terms of Service
