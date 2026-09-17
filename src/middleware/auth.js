@@ -1,0 +1,140 @@
+'use strict';
+/**
+ * auth.js — Express middleware for JWT authentication and role-based authorization.
+ *
+ * Middleware:
+ *   authenticateToken   — validates JWT, attaches req.user
+ *   requireRole(...roles) — factory that returns a guard middleware
+ *   requireSameClient   — ensures the authenticated user's client_id
+ *                         matches the resource being accessed
+ *
+ * SECURITY: The backend ALWAYS derives roles and client_id from the signed JWT,
+ * never from the request body or URL parameters.
+ */
+const jwt = require('jsonwebtoken');
+const { query } = require('../db/pool');
+
+// ---------------------------------------------------------------------------
+// Helper — extract token from Authorization: Bearer <token>
+// ---------------------------------------------------------------------------
+function extractToken(req) {
+  const authHeader = req.headers['authorization'];
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    return authHeader.slice(7);
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// authenticateToken
+// ---------------------------------------------------------------------------
+async function authenticateToken(req, res, next) {
+  const token = extractToken(req);
+
+  if (!token) {
+    return res.status(401).json({
+      success: false,
+      error: 'Authentication required. Please sign in.',
+    });
+  }
+
+  try {
+    const payload = jwt.verify(token, process.env.JWT_SECRET);
+
+    // Verify the user still exists and is active (catches deactivated accounts)
+    const result = await query(
+      `SELECT id, client_id, name, email, role, is_active
+       FROM users WHERE id = $1 LIMIT 1`,
+      [payload.userId]
+    );
+
+    if (result.rows.length === 0 || !result.rows[0].is_active) {
+      return res.status(401).json({
+        success: false,
+        error: 'Account not found or has been disabled.',
+      });
+    }
+
+    const user = result.rows[0];
+    // Attach clean user object — never expose password_hash
+    req.user = {
+      id: user.id,
+      clientId: user.client_id,
+      name: user.name,
+      email: user.email,
+      role: user.role,
+    };
+
+    next();
+  } catch (err) {
+    if (err.name === 'TokenExpiredError') {
+      return res.status(401).json({
+        success: false,
+        error: 'Session expired. Please sign in again.',
+      });
+    }
+    return res.status(401).json({
+      success: false,
+      error: 'Invalid authentication token.',
+    });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// requireRole — factory returning a guard for one or more allowed roles
+// ---------------------------------------------------------------------------
+function requireRole(...allowedRoles) {
+  return (req, res, next) => {
+    if (!req.user) {
+      return res.status(401).json({
+        success: false,
+        error: 'Authentication required.',
+      });
+    }
+
+    if (!allowedRoles.includes(req.user.role)) {
+      return res.status(403).json({
+        success: false,
+        error: 'Access denied. Insufficient permissions.',
+      });
+    }
+
+    next();
+  };
+}
+
+// ---------------------------------------------------------------------------
+// requireSameClient — ensures user can only access their own client's data
+// SUPER_ADMIN is exempt (can access all clients)
+// ---------------------------------------------------------------------------
+function requireSameClient(req, res, next) {
+  if (!req.user) {
+    return res.status(401).json({ success: false, error: 'Authentication required.' });
+  }
+
+  // Super admin can access everything
+  if (req.user.role === 'SUPER_ADMIN') {
+    return next();
+  }
+
+  // For other roles, the clientId from the JWT must be present
+  if (!req.user.clientId) {
+    return res.status(403).json({
+      success: false,
+      error: 'Access denied. No client association found.',
+    });
+  }
+
+  // If the route specifies a clientId parameter, verify it matches
+  const requestedClientId = req.params.clientId || req.query.clientId;
+  if (requestedClientId && requestedClientId !== req.user.clientId) {
+    return res.status(403).json({
+      success: false,
+      error: 'Access denied. Cannot access another client\'s data.',
+    });
+  }
+
+  next();
+}
+
+module.exports = { authenticateToken, requireRole, requireSameClient };

@@ -1,0 +1,89 @@
+-- ============================================================
+-- SOC CoPilot — PostgreSQL Schema
+-- Run via: node src/db/migrate.js
+-- ============================================================
+
+-- Enable pgcrypto for gen_random_uuid()
+CREATE EXTENSION IF NOT EXISTS "pgcrypto";
+
+-- ---- clients -----------------------------------------------
+-- Represents an organization/company using SOC CoPilot.
+-- Super Admin belongs to no client (client_id = NULL).
+CREATE TABLE IF NOT EXISTS clients (
+  id          UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+  name        VARCHAR(255) NOT NULL,
+  is_active   BOOLEAN     NOT NULL DEFAULT TRUE,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- ---- users -------------------------------------------------
+CREATE TABLE IF NOT EXISTS users (
+  id              UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+  client_id       UUID        REFERENCES clients(id) ON DELETE SET NULL,
+  name            VARCHAR(255) NOT NULL,
+  email           VARCHAR(320) UNIQUE NOT NULL,
+  password_hash   TEXT        NOT NULL,
+  role            VARCHAR(20)  NOT NULL CHECK (role IN ('SUPER_ADMIN','ADMIN','ANALYST')),
+  is_active       BOOLEAN     NOT NULL DEFAULT TRUE,
+  last_login_at   TIMESTAMPTZ,
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_users_email     ON users(email);
+CREATE INDEX IF NOT EXISTS idx_users_client_id ON users(client_id);
+
+-- ---- websites ----------------------------------------------
+CREATE TABLE IF NOT EXISTS websites (
+  id            UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+  client_id     UUID        NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+  website_name  VARCHAR(255) NOT NULL,
+  website_url   VARCHAR(2048) NOT NULL,
+  status        VARCHAR(20)  NOT NULL DEFAULT 'active'
+                  CHECK (status IN ('active','inactive')),
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_websites_client_id ON websites(client_id);
+
+-- ---- otp_verifications -------------------------------------
+-- Stores one active OTP record per user per login attempt.
+-- OTP value itself is stored as a bcrypt hash.
+CREATE TABLE IF NOT EXISTS otp_verifications (
+  id            UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id       UUID        NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  otp_hash      TEXT        NOT NULL,
+  expires_at    TIMESTAMPTZ NOT NULL,
+  attempt_count INTEGER     NOT NULL DEFAULT 0,
+  verified      BOOLEAN     NOT NULL DEFAULT FALSE,
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_otp_user_id ON otp_verifications(user_id);
+
+-- ---- refresh_tokens ----------------------------------------
+CREATE TABLE IF NOT EXISTS refresh_tokens (
+  id          UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id     UUID        NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  token_hash  TEXT        NOT NULL,
+  expires_at  TIMESTAMPTZ NOT NULL,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_rt_user_id ON refresh_tokens(user_id);
+
+-- ---- audit_logs --------------------------------------------
+CREATE TABLE IF NOT EXISTS audit_logs (
+  id          UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id     UUID        REFERENCES users(id) ON DELETE SET NULL,
+  event_type  VARCHAR(50)  NOT NULL,
+  ip_address  VARCHAR(45),
+  metadata    JSONB,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_audit_user_id    ON audit_logs(user_id);
+CREATE INDEX IF NOT EXISTS idx_audit_event_type ON audit_logs(event_type);
+CREATE INDEX IF NOT EXISTS idx_audit_created_at ON audit_logs(created_at DESC);

@@ -1,0 +1,150 @@
+'use strict';
+/**
+ * app.js — SOC CoPilot Express Server
+ *
+ * Start: npm run dev   (development with nodemon)
+ *        npm start     (production)
+ *
+ * Prerequisites:
+ *   1. Copy .env.example → .env and fill in credentials
+ *   2. Run: node src/db/migrate.js   (create tables)
+ *   3. Run: node src/db/seed.js      (create dev accounts)
+ */
+const path = require('path');
+require('dotenv').config({ path: path.join(__dirname, '../.env') });
+
+const express = require('express');
+const cors = require('cors');
+const helmet = require('helmet');
+const rateLimit = require('express-rate-limit');
+
+const authRoutes = require('./routes/auth');
+const { pool } = require('./db/pool');
+
+const app = express();
+const PORT = parseInt(process.env.PORT || '3001', 10);
+
+// ---------------------------------------------------------------------------
+// Security headers
+// ---------------------------------------------------------------------------
+app.use(helmet({
+  crossOriginResourcePolicy: { policy: 'cross-origin' },
+}));
+
+// ---------------------------------------------------------------------------
+// CORS — only allow the configured frontend origin
+// ---------------------------------------------------------------------------
+const allowedOrigins = [
+  process.env.FRONTEND_URL || 'http://localhost:5173',
+  'http://localhost:5174', // fallback Vite port
+];
+
+app.use(cors({
+  origin: (origin, callback) => {
+    // Allow requests with no origin (curl, mobile apps, server-to-server)
+    if (!origin) return callback(null, true);
+    if (allowedOrigins.includes(origin)) return callback(null, true);
+    return callback(new Error(`CORS: origin '${origin}' not allowed`));
+  },
+  credentials: true,
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization'],
+}));
+
+// ---------------------------------------------------------------------------
+// Body parsing
+// ---------------------------------------------------------------------------
+app.use(express.json({ limit: '10kb' })); // Limit body size to prevent abuse
+app.use(express.urlencoded({ extended: true, limit: '10kb' }));
+
+// ---------------------------------------------------------------------------
+// Global rate limiter (fallback — specific routes have tighter limits)
+// ---------------------------------------------------------------------------
+app.use(rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  max: 200,
+  standardHeaders: true,
+  legacyHeaders: false,
+}));
+
+// ---------------------------------------------------------------------------
+// Health check
+// ---------------------------------------------------------------------------
+app.get('/api/health', async (req, res) => {
+  try {
+    await pool.query('SELECT 1');
+    res.json({
+      status: 'ok',
+      timestamp: new Date().toISOString(),
+      database: 'connected',
+      service: 'SOC CoPilot API',
+    });
+  } catch {
+    res.status(503).json({
+      status: 'error',
+      database: 'disconnected',
+    });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Routes
+// ---------------------------------------------------------------------------
+app.use('/api/auth', authRoutes);
+
+// Placeholder for future route modules
+// app.use('/api/clients',   require('./routes/clients'));
+// app.use('/api/websites',  require('./routes/websites'));
+// app.use('/api/users',     require('./routes/users'));
+// app.use('/api/logs',      require('./routes/logs'));
+// app.use('/api/threats',   require('./routes/threats'));
+// app.use('/api/incidents', require('./routes/incidents'));
+
+// ---------------------------------------------------------------------------
+// 404 handler
+// ---------------------------------------------------------------------------
+app.use((req, res) => {
+  res.status(404).json({ success: false, error: 'Endpoint not found.' });
+});
+
+// ---------------------------------------------------------------------------
+// Global error handler
+// ---------------------------------------------------------------------------
+app.use((err, req, res, _next) => {
+  // CORS errors
+  if (err.message && err.message.startsWith('CORS:')) {
+    return res.status(403).json({ success: false, error: err.message });
+  }
+
+  // Don't expose internal error details to the client
+  console.error('[Server] Unhandled error:', err.message);
+  res.status(500).json({
+    success: false,
+    error: 'An internal server error occurred.',
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Start
+// ---------------------------------------------------------------------------
+app.listen(PORT, () => {
+  console.log('\n══════════════════════════════════════════════');
+  console.log('  SOC CoPilot Authentication Server');
+  console.log(`  Port    : ${PORT}`);
+  console.log(`  Env     : ${process.env.NODE_ENV || 'development'}`);
+  console.log(`  Frontend: ${process.env.FRONTEND_URL || 'http://localhost:5173'}`);
+  console.log('══════════════════════════════════════════════\n');
+  console.log('  Endpoints:');
+  console.log('    GET  /api/health');
+  console.log('    POST /api/auth/login');
+  console.log('    POST /api/auth/verify-otp');
+  console.log('    POST /api/auth/resend-otp');
+  console.log('    POST /api/auth/logout');
+  console.log('    POST /api/auth/forgot-password');
+  console.log('    POST /api/auth/reset-password');
+  console.log('\n  Setup (first time):');
+  console.log('    node src/db/migrate.js   ← create tables');
+  console.log('    node src/db/seed.js      ← create dev accounts\n');
+});
+
+module.exports = app;
