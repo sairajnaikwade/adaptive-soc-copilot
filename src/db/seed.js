@@ -1,4 +1,4 @@
-﻿'use strict';
+'use strict';
 /**
  * seed.js — Create/update development-only test accounts.
  * Usage: node src/db/seed.js   (or: npm run seed)
@@ -136,7 +136,7 @@ async function seed() {
     if (existingWebsite.rows.length === 0) {
       await query(
         'INSERT INTO websites (client_id, website_name, website_url, status) VALUES ($1, $2, $3, $4)',
-        [clientId, 'Demo Client Website', 'https://demo-client.example.com', 'active']
+        [clientId, 'Demo Client Website', 'https://demo-client.example.com', 'ACTIVE']
       );
       console.log('[Seed] Created demo website.');
     } else {

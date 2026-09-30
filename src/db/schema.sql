@@ -36,17 +36,33 @@ CREATE INDEX IF NOT EXISTS idx_users_client_id ON users(client_id);
 
 -- ---- websites ----------------------------------------------
 CREATE TABLE IF NOT EXISTS websites (
-  id            UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
-  client_id     UUID        NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
-  website_name  VARCHAR(255) NOT NULL,
-  website_url   VARCHAR(2048) NOT NULL,
-  status        VARCHAR(20)  NOT NULL DEFAULT 'active'
-                  CHECK (status IN ('active','inactive')),
-  created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  updated_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  id                      UUID         PRIMARY KEY DEFAULT gen_random_uuid(),
+  client_id               UUID         NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+  website_id              VARCHAR(20)  UNIQUE NOT NULL,
+  website_name            VARCHAR(255) NOT NULL,
+  name                    VARCHAR(255) NOT NULL,
+  website_url             VARCHAR(2048) NOT NULL,
+  website_type            VARCHAR(50)  NOT NULL DEFAULT 'Web Application',
+  description             TEXT,
+  environment             VARCHAR(20)  NOT NULL DEFAULT 'Production',
+  status                  VARCHAR(20)  NOT NULL DEFAULT 'ACTIVE'
+                            CHECK (status IN ('ACTIVE','DISABLED')),
+  integration_status      VARCHAR(20)  NOT NULL DEFAULT 'PENDING'
+                            CHECK (integration_status IN ('CONNECTED','PENDING','DISCONNECTED','REVOKED')),
+  api_key_hash            TEXT,
+  api_key_prefix          VARCHAR(30),
+  secret_key_hash         TEXT,
+  last_event_at           TIMESTAMPTZ,
+  credentials_created_at  TIMESTAMPTZ,
+  credentials_revoked_at  TIMESTAMPTZ,
+  created_at              TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+  updated_at              TIMESTAMPTZ  NOT NULL DEFAULT NOW()
 );
 
-CREATE INDEX IF NOT EXISTS idx_websites_client_id ON websites(client_id);
+CREATE INDEX IF NOT EXISTS idx_websites_client_id          ON websites(client_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_websites_website_id  ON websites(website_id);
+CREATE INDEX IF NOT EXISTS idx_websites_api_key_hash       ON websites(api_key_hash);
+CREATE INDEX IF NOT EXISTS idx_websites_integration_status ON websites(integration_status);
 
 -- ---- otp_verifications -------------------------------------
 -- Stores one active OTP record per user per login attempt.

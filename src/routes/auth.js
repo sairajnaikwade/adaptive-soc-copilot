@@ -57,6 +57,8 @@ function getClientIp(req) {
 }
 
 function signAccessToken(user) {
+  const envExp = (process.env.JWT_ACCESS_EXPIRES || '').trim();
+  const expiresIn = (!envExp || envExp === '0m' || envExp === '0s' || envExp === '0') ? '15m' : envExp;
   return jwt.sign(
     {
       userId:   user.id,
@@ -65,7 +67,7 @@ function signAccessToken(user) {
       clientId: user.client_id || null,
     },
     process.env.JWT_SECRET,
-    { expiresIn: process.env.JWT_ACCESS_EXPIRES || '15m' }
+    { expiresIn }
   );
 }
 

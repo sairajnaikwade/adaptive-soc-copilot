@@ -43,12 +43,24 @@ app.use(cors({
   origin: (origin, callback) => {
     // Allow requests with no origin (curl, mobile apps, server-to-server)
     if (!origin) return callback(null, true);
-    if (allowedOrigins.includes(origin)) return callback(null, true);
+    if (
+      allowedOrigins.includes(origin) ||
+      /^http:\/\/localhost(:\d+)?$/.test(origin) ||
+      /^http:\/\/127\.0\.0\.1(:\d+)?$/.test(origin)
+    ) {
+      return callback(null, true);
+    }
     return callback(new Error(`CORS: origin '${origin}' not allowed`));
   },
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization'],
+  allowedHeaders: [
+    'Content-Type',
+    'Authorization',
+    'X-SOC-API-Key',
+    'X-SOC-Timestamp',
+    'X-SOC-Signature',
+  ],
 }));
 
 // ---------------------------------------------------------------------------
@@ -91,14 +103,8 @@ app.get('/api/health', async (req, res) => {
 // Routes
 // ---------------------------------------------------------------------------
 app.use('/api/auth', authRoutes);
-
-// Placeholder for future route modules
-// app.use('/api/clients',   require('./routes/clients'));
-// app.use('/api/websites',  require('./routes/websites'));
-// app.use('/api/users',     require('./routes/users'));
-// app.use('/api/logs',      require('./routes/logs'));
-// app.use('/api/threats',   require('./routes/threats'));
-// app.use('/api/incidents', require('./routes/incidents'));
+app.use('/api/super-admin', require('./routes/super-admin'));
+app.use('/api/ingestion', require('./routes/ingestion'));
 
 // ---------------------------------------------------------------------------
 // 404 handler

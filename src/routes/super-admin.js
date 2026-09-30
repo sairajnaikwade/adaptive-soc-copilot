@@ -1,0 +1,1091 @@
+'use strict';
+/**
+ * super-admin.js
+ * Express router for all /api/super-admin/* endpoints.
+ *
+ * Exclusively guarded by authenticateToken + requireRole('SUPER_ADMIN').
+ * Implements Website Registration & Credential Management, Clients, and Dashboard stats.
+ */
+const express = require('express');
+const crypto = require('crypto');
+const bcrypt = require('bcryptjs');
+const { query, pool } = require('../db/pool');
+const { authenticateToken, requireRole } = require('../middleware/auth');
+const { logEvent } = require('../services/auditService');
+
+const router = express.Router();
+
+// Apply SUPER_ADMIN authorization to all routes in this router
+router.use(authenticateToken, requireRole('SUPER_ADMIN'));
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+/**
+ * Get the configured SOC Ingestion Endpoint.
+ */
+function getIngestionEndpoint() {
+  return process.env.SOC_INGESTION_ENDPOINT || 'https://abc.trycloudflare.com/api/ingestion/events';
+}
+
+/**
+ * Generate cryptographically secure API key and Secret key.
+ */
+function generateCredentials() {
+  // API Key: sk_live_<48 hex chars>
+  const apiKey = `sk_live_${crypto.randomBytes(24).toString('hex')}`;
+  // Secret Key: <64 hex chars>
+  const secretKey = crypto.randomBytes(32).toString('hex');
+
+  // SHA-256 hashes for secure verification
+  const apiKeyHash = crypto.createHash('sha256').update(apiKey).digest('hex');
+  const secretKeyHash = crypto.createHash('sha256').update(secretKey).digest('hex');
+
+  const apiKeyPrefix = `${apiKey.slice(0, 16)}••••••••`;
+
+  return {
+    apiKey,
+    secretKey,
+    apiKeyHash,
+    secretKeyHash,
+    apiKeyPrefix,
+  };
+}
+
+let schemaEnsured = false;
+
+/**
+ * Automatically ensure that the PostgreSQL `websites` table has all necessary columns.
+ * Safe and idempotent — will not drop or alter existing data.
+ */
+async function ensureWebsitesSchema(dbClient) {
+  if (schemaEnsured) return;
+  const q = dbClient ? dbClient.query.bind(dbClient) : query;
+  try {
+    await q(`
+      ALTER TABLE websites
+        ADD COLUMN IF NOT EXISTS website_id VARCHAR(20),
+        ADD COLUMN IF NOT EXISTS name VARCHAR(255),
+        ADD COLUMN IF NOT EXISTS website_name VARCHAR(255),
+        ADD COLUMN IF NOT EXISTS website_type VARCHAR(50) DEFAULT 'Web Application',
+        ADD COLUMN IF NOT EXISTS description TEXT,
+        ADD COLUMN IF NOT EXISTS environment VARCHAR(20) DEFAULT 'Production',
+        ADD COLUMN IF NOT EXISTS integration_status VARCHAR(20) DEFAULT 'PENDING',
+        ADD COLUMN IF NOT EXISTS api_key_hash TEXT,
+        ADD COLUMN IF NOT EXISTS api_key_prefix VARCHAR(30),
+        ADD COLUMN IF NOT EXISTS secret_key_hash TEXT,
+        ADD COLUMN IF NOT EXISTS last_event_at TIMESTAMPTZ,
+        ADD COLUMN IF NOT EXISTS credentials_created_at TIMESTAMPTZ,
+        ADD COLUMN IF NOT EXISTS credentials_revoked_at TIMESTAMPTZ;
+
+      UPDATE websites SET name = website_name WHERE name IS NULL AND website_name IS NOT NULL;
+      UPDATE websites SET website_name = name WHERE website_name IS NULL AND name IS NOT NULL;
+    `);
+
+    // Backfill any website rows that have NULL website_id
+    const rowsWithoutId = await q(`SELECT id FROM websites WHERE website_id IS NULL ORDER BY created_at ASC`);
+    for (const row of rowsWithoutId.rows) {
+      const maxRes = await q(`
+        SELECT website_id FROM websites
+        WHERE website_id IS NOT NULL AND website_id ~ '^WEB-[0-9]+$'
+        ORDER BY CAST(SUBSTRING(website_id FROM 5) AS INTEGER) DESC
+        LIMIT 1
+      `);
+      let nextNum = 1;
+      if (maxRes.rows.length > 0 && maxRes.rows[0].website_id) {
+        const m = maxRes.rows[0].website_id.match(/^WEB-(\d+)$/);
+        if (m) nextNum = parseInt(m[1], 10) + 1;
+      }
+      const newWebId = `WEB-${String(nextNum).padStart(3, '0')}`;
+      await q(`UPDATE websites SET website_id = $1 WHERE id = $2`, [newWebId, row.id]);
+    }
+
+    // Normalize status and integration_status values & ensure check constraints
+    await q(`
+      ALTER TABLE websites DROP CONSTRAINT IF EXISTS websites_status_check;
+      ALTER TABLE websites DROP CONSTRAINT IF EXISTS websites_integration_status_check;
+
+      UPDATE websites
+      SET status = CASE
+        WHEN UPPER(status) = 'ACTIVE' OR status = 'active' THEN 'ACTIVE'
+        WHEN UPPER(status) IN ('DISABLED', 'INACTIVE') OR status = 'inactive' THEN 'DISABLED'
+        ELSE 'ACTIVE'
+      END;
+
+      UPDATE websites SET status = 'ACTIVE' WHERE status IS NULL;
+      ALTER TABLE websites ALTER COLUMN status SET DEFAULT 'ACTIVE';
+      ALTER TABLE websites ALTER COLUMN status SET NOT NULL;
+
+      UPDATE websites
+      SET integration_status = CASE
+        WHEN UPPER(integration_status) = 'CONNECTED' THEN 'CONNECTED'
+        WHEN UPPER(integration_status) = 'PENDING' THEN 'PENDING'
+        WHEN UPPER(integration_status) = 'DISCONNECTED' THEN 'DISCONNECTED'
+        WHEN UPPER(integration_status) = 'REVOKED' THEN 'REVOKED'
+        ELSE 'PENDING'
+      END;
+
+      UPDATE websites SET integration_status = 'PENDING' WHERE integration_status IS NULL;
+      ALTER TABLE websites ALTER COLUMN integration_status SET DEFAULT 'PENDING';
+      ALTER TABLE websites ALTER COLUMN integration_status SET NOT NULL;
+
+      ALTER TABLE websites ADD CONSTRAINT websites_status_check
+        CHECK (status IN ('ACTIVE', 'DISABLED'));
+
+      ALTER TABLE websites ADD CONSTRAINT websites_integration_status_check
+        CHECK (integration_status IN ('CONNECTED', 'PENDING', 'DISCONNECTED', 'REVOKED'));
+    `);
+
+    schemaEnsured = true;
+    console.log('[SuperAdmin] ✅ Websites schema verified and ensured.');
+  } catch (err) {
+    console.warn('[SuperAdmin] Schema auto-ensure notice:', err.message);
+  }
+}
+
+/**
+ * Safely generate unique sequential Website ID: WEB-001, WEB-002, etc.
+ */
+async function generateWebsiteId(dbClient) {
+  const q = dbClient ? dbClient.query.bind(dbClient) : query;
+  try {
+    const res = await q(`
+      SELECT website_id FROM websites
+      WHERE website_id IS NOT NULL AND website_id ~ '^WEB-[0-9]+$'
+      ORDER BY CAST(SUBSTRING(website_id FROM 5) AS INTEGER) DESC
+      LIMIT 1
+    `);
+
+    let nextNum = 1;
+    if (res.rows && res.rows.length > 0 && res.rows[0].website_id) {
+      const match = res.rows[0].website_id.match(/^WEB-(\d+)$/);
+      if (match) {
+        nextNum = parseInt(match[1], 10) + 1;
+      }
+    }
+
+    return `WEB-${String(nextNum).padStart(3, '0')}`;
+  } catch (err) {
+    console.warn('[SuperAdmin] generateWebsiteId query notice, using count fallback:', err.message);
+    try {
+      const countRes = await q('SELECT COUNT(*) FROM websites');
+      const cnt = parseInt(countRes.rows[0]?.count || '0', 10) + 1;
+      return `WEB-${String(cnt).padStart(3, '0')}`;
+    } catch {
+      return `WEB-001`;
+    }
+  }
+}
+
+/**
+ * Validate URL string
+ */
+function isValidUrl(string) {
+  try {
+    const url = new URL(string);
+    return url.protocol === 'http:' || url.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Clients List (for dropdown selector)
+// ---------------------------------------------------------------------------
+router.get('/clients', async (req, res) => {
+  try {
+    const result = await query(`
+      SELECT 
+        c.id, 
+        c.name, 
+        c.is_active, 
+        (CASE WHEN c.is_active THEN 'ACTIVE' ELSE 'INACTIVE' END) AS status,
+        c.created_at,
+        c.created_at AS "createdAt",
+        COUNT(DISTINCT w.id)::int AS "websiteCount",
+        COUNT(DISTINCT CASE WHEN u.role = 'ADMIN' THEN u.id END)::int AS "adminCount",
+        COUNT(DISTINCT CASE WHEN u.role = 'ANALYST' THEN u.id END)::int AS "analystCount"
+      FROM clients c
+      LEFT JOIN websites w ON w.client_id = c.id
+      LEFT JOIN users u ON u.client_id = c.id
+      GROUP BY c.id, c.name, c.is_active, c.created_at
+      ORDER BY c.name ASC
+    `);
+
+    res.json({
+      success: true,
+      clients: result.rows,
+    });
+  } catch (err) {
+    console.error('[SuperAdmin] Failed to fetch clients:', err.message);
+    res.status(500).json({ success: false, error: 'Failed to retrieve clients list.' });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Dashboard Dynamic Metrics
+// ---------------------------------------------------------------------------
+router.get('/dashboard/stats', async (req, res) => {
+  try {
+    const [
+      clientsRes,
+      websitesRes,
+      usersRes,
+      integRes
+    ] = await Promise.all([
+      query('SELECT COUNT(*) FROM clients WHERE is_active = TRUE'),
+      query('SELECT COUNT(*) FROM websites'),
+      query(`
+        SELECT role, COUNT(*) as count 
+        FROM users 
+        WHERE is_active = TRUE 
+        GROUP BY role
+      `),
+      query(`
+        SELECT integration_status, COUNT(*) as count 
+        FROM websites 
+        GROUP BY integration_status
+      `),
+    ]);
+
+    const totalClients = parseInt(clientsRes.rows[0]?.count || 0, 10);
+    const totalWebsites = parseInt(websitesRes.rows[0]?.count || 0, 10);
+
+    let clientAdmins = 0;
+    let analysts = 0;
+    let superAdmins = 0;
+
+    usersRes.rows.forEach(r => {
+      const c = parseInt(r.count, 10);
+      if (r.role === 'ADMIN') clientAdmins = c;
+      if (r.role === 'ANALYST') analysts = c;
+      if (r.role === 'SUPER_ADMIN') superAdmins = c;
+    });
+
+    let connected = 0;
+    let pending = 0;
+    let disconnected = 0;
+    let revoked = 0;
+
+    integRes.rows.forEach(r => {
+      const c = parseInt(r.count, 10);
+      if (r.integration_status === 'CONNECTED') connected = c;
+      else if (r.integration_status === 'PENDING') pending = c;
+      else if (r.integration_status === 'DISCONNECTED') disconnected = c;
+      else if (r.integration_status === 'REVOKED') revoked = c;
+    });
+
+    res.json({
+      success: true,
+      stats: {
+        totalClients,
+        totalWebsites,
+        clientAdmins,
+        analysts,
+        superAdmins,
+        supportRequests: 5,
+        integration: {
+          total: totalWebsites,
+          connected,
+          pending,
+          disconnected: disconnected + revoked,
+        },
+      },
+    });
+  } catch (err) {
+    console.error('[SuperAdmin] Failed to fetch dashboard stats:', err.message);
+    res.status(500).json({ success: false, error: 'Failed to retrieve dashboard stats.' });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// GET /api/super-admin/websites — List all registered websites
+// ---------------------------------------------------------------------------
+router.get('/websites', async (req, res) => {
+  try {
+    const result = await query(`
+      SELECT 
+        w.id,
+        w.client_id,
+        w.website_id,
+        COALESCE(w.name, w.website_name) AS name,
+        w.website_url,
+        w.website_type,
+        w.description,
+        w.environment,
+        UPPER(w.status) AS status,
+        w.integration_status,
+        w.api_key_prefix,
+        w.last_event_at,
+        w.credentials_created_at,
+        w.credentials_revoked_at,
+        w.created_at,
+        w.updated_at,
+        c.name AS client_name
+      FROM websites w
+      LEFT JOIN clients c ON w.client_id = c.id
+      ORDER BY w.created_at DESC
+    `);
+
+    // Calculate status counts
+    let totalWebsites = result.rows.length;
+    let connected = 0;
+    let pending = 0;
+    let disconnected = 0;
+    let revoked = 0;
+
+    const websites = result.rows.map(w => {
+      const integ = (w.integration_status || 'PENDING').toUpperCase();
+      if (integ === 'CONNECTED') connected++;
+      else if (integ === 'PENDING') pending++;
+      else if (integ === 'REVOKED') revoked++;
+      else disconnected++;
+
+      return {
+        id: w.id,
+        client_id: w.client_id,
+        website_id: w.website_id,
+        name: w.name,
+        client_name: w.client_name || 'Unassigned',
+        website_url: w.website_url,
+        website_type: w.website_type || 'Web Application',
+        description: w.description || '',
+        environment: w.environment || 'Production',
+        status: (w.status === 'ACTIVE' || w.status === 'active') ? 'ACTIVE' : 'DISABLED',
+        integration_status: integ,
+        api_key_masked: w.api_key_prefix || '••••••••••••••••',
+        last_event_at: w.last_event_at,
+        credentials_created_at: w.credentials_created_at,
+        credentials_revoked_at: w.credentials_revoked_at,
+        created_at: w.created_at,
+        updated_at: w.updated_at,
+      };
+    });
+
+    res.json({
+      success: true,
+      websites,
+      summary: {
+        total: totalWebsites,
+        connected,
+        pending,
+        disconnected: disconnected + revoked,
+        revoked,
+      },
+      ingestion_endpoint: getIngestionEndpoint(),
+    });
+  } catch (err) {
+    console.error('[SuperAdmin] Failed to list websites:', err.message);
+    res.status(500).json({ success: false, error: 'Failed to retrieve websites.' });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// POST /api/super-admin/websites — Register new website & generate credentials
+// ---------------------------------------------------------------------------
+router.post('/websites', async (req, res) => {
+  const {
+    client_id,
+    name,
+    website_url,
+    website_type = 'Web Application',
+    description = '',
+    environment = 'Production',
+  } = req.body;
+
+  const cleanName = (name || '').trim();
+  const cleanUrl = (website_url || '').trim();
+
+  console.log(`[SuperAdmin] POST /api/super-admin/websites reached | User: ${req.user?.id} | Role: ${req.user?.role} | Client ID: ${client_id} | Name: ${cleanName} | URL: ${cleanUrl}`);
+
+  // 1. Validation
+  if (!client_id) {
+    console.warn('[SuperAdmin] Registration rejected: Missing client_id.');
+    return res.status(400).json({ success: false, error: 'Client organization is required.' });
+  }
+  if (!cleanName) {
+    console.warn('[SuperAdmin] Registration rejected: Missing website name.');
+    return res.status(400).json({ success: false, error: 'Website name is required.' });
+  }
+  if (!cleanUrl) {
+    console.warn('[SuperAdmin] Registration rejected: Missing website URL.');
+    return res.status(400).json({ success: false, error: 'Website URL is required.' });
+  }
+  if (!isValidUrl(cleanUrl)) {
+    console.warn(`[SuperAdmin] Registration rejected: Invalid URL format (${cleanUrl}).`);
+    return res.status(400).json({
+      success: false,
+      error: 'Please enter a valid website URL (e.g. https://college.example.com).',
+    });
+  }
+
+  const validTypes = [
+    'Web Application',
+    'E-Commerce',
+    'College ERP',
+    'Banking Application',
+    'SaaS Application',
+    'Other',
+  ];
+  const cleanType = validTypes.includes(website_type) ? website_type : 'Web Application';
+
+  const validEnvs = ['Development', 'Staging', 'Production'];
+  const cleanEnv = validEnvs.includes(environment) ? environment : 'Production';
+
+  const client = await pool.connect();
+
+  try {
+    // Ensure all required table columns exist in PostgreSQL
+    await ensureWebsitesSchema(client);
+
+    await client.query('BEGIN');
+
+    // 2. Verify client exists
+    const clientCheck = await client.query('SELECT id, name FROM clients WHERE id = $1', [client_id]);
+    if (clientCheck.rows.length === 0) {
+      await client.query('ROLLBACK');
+      console.warn(`[SuperAdmin] Registration rejected: Client ID ${client_id} not found in database.`);
+      return res.status(400).json({ success: false, error: 'Selected client organization does not exist.' });
+    }
+    const clientName = clientCheck.rows[0].name;
+
+    // 3. Prevent duplicate website URL for the same client
+    const dupCheck = await client.query(
+      'SELECT id FROM websites WHERE client_id = $1 AND LOWER(TRIM(website_url)) = LOWER($2)',
+      [client_id, cleanUrl]
+    );
+    if (dupCheck.rows.length > 0) {
+      await client.query('ROLLBACK');
+      console.warn(`[SuperAdmin] Registration rejected: Duplicate URL (${cleanUrl}) for client ${clientName}.`);
+      return res.status(400).json({
+        success: false,
+        error: 'A website with this URL is already registered for this client organization.',
+      });
+    }
+
+    // 4. Generate Website ID and Credentials
+    const websiteId = await generateWebsiteId(client);
+    const { apiKey, secretKey, apiKeyHash, secretKeyHash, apiKeyPrefix } = generateCredentials();
+    console.log(`[SuperAdmin] Generated Website ID: ${websiteId} for ${cleanName}`);
+
+    // 5. Store in database
+    const insertRes = await client.query(
+      `INSERT INTO websites (
+        client_id,
+        website_id,
+        name,
+        website_name,
+        website_url,
+        website_type,
+        description,
+        environment,
+        status,
+        integration_status,
+        api_key_hash,
+        api_key_prefix,
+        secret_key_hash,
+        credentials_created_at
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'ACTIVE', 'PENDING', $9, $10, $11, NOW())
+      RETURNING id, client_id, website_id, name, website_url, website_type, description, environment, status, integration_status, created_at`,
+      [
+        client_id,
+        websiteId,
+        cleanName,
+        cleanName,
+        cleanUrl,
+        cleanType,
+        description ? description.trim() : null,
+        cleanEnv,
+        apiKeyHash,
+        apiKeyPrefix,
+        secretKeyHash,
+      ]
+    );
+
+    await client.query('COMMIT');
+
+    const createdWebsite = insertRes.rows[0];
+    console.log(`[SuperAdmin] ✅ Database INSERT successful for ${websiteId} (${cleanName}) | Returning 201.`);
+
+    // 6. Audit Logging
+    await logEvent(req.user.id, 'WEBSITE_CREATED', req.ip, {
+      website_id: websiteId,
+      name: cleanName,
+      client_id: client_id,
+      client_name: clientName,
+      url: cleanUrl,
+    });
+
+    await logEvent(req.user.id, 'WEBSITE_CREDENTIALS_GENERATED', req.ip, {
+      website_id: websiteId,
+      name: cleanName,
+    });
+
+    // 7. Return credentials ONLY immediately after creation
+    res.status(201).json({
+      success: true,
+      message: 'Website registered successfully.',
+      website: {
+        id: createdWebsite.id,
+        client_id: createdWebsite.client_id,
+        client_name: clientName,
+        website_id: createdWebsite.website_id,
+        name: createdWebsite.name,
+        website_url: createdWebsite.website_url,
+        website_type: createdWebsite.website_type,
+        description: createdWebsite.description,
+        environment: createdWebsite.environment,
+        status: createdWebsite.status,
+        integration_status: createdWebsite.integration_status,
+        created_at: createdWebsite.created_at,
+      },
+      credentials: {
+        api_key: apiKey,
+        secret_key: secretKey,
+      },
+      ingestion_endpoint: getIngestionEndpoint(),
+    });
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    console.error('[SuperAdmin] ❌ Website registration database operation failed:', err.message);
+    res.status(500).json({
+      success: false,
+      error: `Website registration failed: ${err.message}`,
+      message: err.message,
+    });
+  } finally {
+    client.release();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// GET /api/super-admin/websites/:id — Single website details
+// ---------------------------------------------------------------------------
+router.get('/websites/:id', async (req, res) => {
+  const { id } = req.params;
+
+  try {
+    const result = await query(
+      `SELECT 
+        w.id,
+        w.client_id,
+        w.website_id,
+        COALESCE(w.name, w.website_name) AS name,
+        w.website_url,
+        w.website_type,
+        w.description,
+        w.environment,
+        UPPER(w.status) AS status,
+        w.integration_status,
+        w.api_key_prefix,
+        w.last_event_at,
+        w.credentials_created_at,
+        w.credentials_revoked_at,
+        w.created_at,
+        w.updated_at,
+        c.name AS client_name
+      FROM websites w
+      LEFT JOIN clients c ON w.client_id = c.id
+      WHERE w.id = $1 OR w.website_id = $1`,
+      [id]
+    );
+
+    if (result.rows.length === 0) {
+      return res.status(404).json({ success: false, error: 'Website not found.' });
+    }
+
+    const w = result.rows[0];
+    res.json({
+      success: true,
+      website: {
+        id: w.id,
+        client_id: w.client_id,
+        client_name: w.client_name || 'Unassigned',
+        website_id: w.website_id,
+        name: w.name,
+        website_url: w.website_url,
+        website_type: w.website_type,
+        description: w.description || '',
+        environment: w.environment,
+        status: (w.status === 'ACTIVE' || w.status === 'active') ? 'ACTIVE' : 'DISABLED',
+        integration_status: w.integration_status,
+        api_key_masked: w.api_key_prefix || '••••••••••••••••',
+        last_event_at: w.last_event_at,
+        credentials_created_at: w.credentials_created_at,
+        credentials_revoked_at: w.credentials_revoked_at,
+        created_at: w.created_at,
+        updated_at: w.updated_at,
+      },
+      ingestion_endpoint: getIngestionEndpoint(),
+    });
+  } catch (err) {
+    console.error('[SuperAdmin] Failed to fetch website details:', err.message);
+    res.status(500).json({ success: false, error: 'Failed to retrieve website details.' });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// PUT /api/super-admin/websites/:id — Update website information
+// ---------------------------------------------------------------------------
+router.put('/websites/:id', async (req, res) => {
+  const { id } = req.params;
+  const {
+    name,
+    website_url,
+    website_type,
+    description,
+    environment,
+  } = req.body;
+
+  const cleanName = (name || '').trim();
+  if (!cleanName) {
+    return res.status(400).json({ success: false, error: 'Website name is required.' });
+  }
+  const cleanUrl = (website_url || '').trim();
+  if (!cleanUrl || !isValidUrl(cleanUrl)) {
+    return res.status(400).json({ success: false, error: 'Valid website URL is required.' });
+  }
+
+  try {
+    // Check if website exists
+    const currentRes = await query('SELECT * FROM websites WHERE id = $1', [id]);
+    if (currentRes.rows.length === 0) {
+      return res.status(404).json({ success: false, error: 'Website not found.' });
+    }
+    const current = currentRes.rows[0];
+
+    // Check duplicate URL under same client
+    if (cleanUrl.toLowerCase() !== current.website_url.toLowerCase()) {
+      const dup = await query(
+        'SELECT id FROM websites WHERE client_id = $1 AND LOWER(website_url) = LOWER($2) AND id != $3',
+        [current.client_id, cleanUrl, id]
+      );
+      if (dup.rows.length > 0) {
+        return res.status(400).json({
+          success: false,
+          error: 'Another website with this URL already exists for this client.',
+        });
+      }
+    }
+
+    const updateRes = await query(
+      `UPDATE websites
+       SET name = $1,
+           website_name = $1,
+           website_url = $2,
+           website_type = COALESCE($3, website_type),
+           description = $4,
+           environment = COALESCE($5, environment),
+           updated_at = NOW()
+       WHERE id = $6
+       RETURNING id, website_id, name, website_url, website_type, description, environment, updated_at`,
+      [
+        cleanName,
+        cleanUrl,
+        website_type || null,
+        description ? description.trim() : '',
+        environment || null,
+        id,
+      ]
+    );
+
+    await logEvent(req.user.id, 'WEBSITE_UPDATED', req.ip, {
+      website_id: current.website_id,
+      name: cleanName,
+      url: cleanUrl,
+    });
+
+    res.json({
+      success: true,
+      message: 'Website updated successfully.',
+      website: updateRes.rows[0],
+    });
+  } catch (err) {
+    console.error('[SuperAdmin] Failed to update website:', err.message);
+    res.status(500).json({ success: false, error: 'Failed to update website.' });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// DELETE /api/super-admin/websites/:id — Delete website
+// ---------------------------------------------------------------------------
+router.delete('/websites/:id', async (req, res) => {
+  const { id } = req.params;
+
+  try {
+    const existing = await query('SELECT website_id, name, website_name FROM websites WHERE id = $1', [id]);
+    if (existing.rows.length === 0) {
+      return res.status(404).json({ success: false, error: 'Website not found.' });
+    }
+
+    const web = existing.rows[0];
+    await query('DELETE FROM websites WHERE id = $1', [id]);
+
+    await logEvent(req.user.id, 'WEBSITE_DELETED', req.ip, {
+      website_id: web.website_id,
+      name: web.name || web.website_name,
+    });
+
+    res.json({
+      success: true,
+      message: `Website ${web.website_id} deleted successfully.`,
+    });
+  } catch (err) {
+    console.error('[SuperAdmin] Failed to delete website:', err.message);
+    res.status(500).json({ success: false, error: 'Failed to delete website.' });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// POST /api/super-admin/websites/:id/regenerate-credentials
+// ---------------------------------------------------------------------------
+router.post('/websites/:id/regenerate-credentials', async (req, res) => {
+  const { id } = req.params;
+
+  try {
+    const existing = await query(
+      'SELECT id, website_id, name, website_name, status FROM websites WHERE id = $1',
+      [id]
+    );
+    if (existing.rows.length === 0) {
+      return res.status(404).json({ success: false, error: 'Website not found.' });
+    }
+
+    const web = existing.rows[0];
+    const { apiKey, secretKey, apiKeyHash, secretKeyHash, apiKeyPrefix } = generateCredentials();
+
+    await query(
+      `UPDATE websites
+       SET api_key_hash = $1,
+           api_key_prefix = $2,
+           secret_key_hash = $3,
+           integration_status = 'PENDING',
+           credentials_created_at = NOW(),
+           credentials_revoked_at = NULL,
+           updated_at = NOW()
+       WHERE id = $4`,
+      [apiKeyHash, apiKeyPrefix, secretKeyHash, id]
+    );
+
+    await logEvent(req.user.id, 'WEBSITE_CREDENTIALS_REGENERATED', req.ip, {
+      website_id: web.website_id,
+      name: web.name || web.website_name,
+    });
+
+    // Return new credentials ONCE
+    res.json({
+      success: true,
+      message: 'New credentials generated successfully.',
+      website_id: web.website_id,
+      name: web.name || web.website_name,
+      credentials: {
+        api_key: apiKey,
+        secret_key: secretKey,
+      },
+      ingestion_endpoint: getIngestionEndpoint(),
+    });
+  } catch (err) {
+    console.error('[SuperAdmin] Failed to regenerate credentials:', err.message);
+    res.status(500).json({ success: false, error: 'Failed to regenerate credentials.' });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// POST /api/super-admin/websites/:id/revoke-credentials
+// ---------------------------------------------------------------------------
+router.post('/websites/:id/revoke-credentials', async (req, res) => {
+  const { id } = req.params;
+
+  try {
+    const existing = await query(
+      'SELECT id, website_id, name, website_name FROM websites WHERE id = $1',
+      [id]
+    );
+    if (existing.rows.length === 0) {
+      return res.status(404).json({ success: false, error: 'Website not found.' });
+    }
+
+    const web = existing.rows[0];
+
+    await query(
+      `UPDATE websites
+       SET integration_status = 'REVOKED',
+           credentials_revoked_at = NOW(),
+           updated_at = NOW()
+       WHERE id = $1`,
+      [id]
+    );
+
+    await logEvent(req.user.id, 'WEBSITE_CREDENTIALS_REVOKED', req.ip, {
+      website_id: web.website_id,
+      name: web.name || web.website_name,
+    });
+
+    res.json({
+      success: true,
+      message: `Credentials revoked for website ${web.website_id}. Requests with these credentials will be rejected.`,
+      integration_status: 'REVOKED',
+    });
+  } catch (err) {
+    console.error('[SuperAdmin] Failed to revoke credentials:', err.message);
+    res.status(500).json({ success: false, error: 'Failed to revoke credentials.' });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// POST /api/super-admin/websites/:id/enable
+// ---------------------------------------------------------------------------
+router.post('/websites/:id/enable', async (req, res) => {
+  const { id } = req.params;
+
+  try {
+    const existing = await query('SELECT id, website_id, name, website_name FROM websites WHERE id = $1', [id]);
+    if (existing.rows.length === 0) {
+      return res.status(404).json({ success: false, error: 'Website not found.' });
+    }
+
+    const web = existing.rows[0];
+
+    await query(
+      `UPDATE websites
+       SET status = 'ACTIVE',
+           updated_at = NOW()
+       WHERE id = $1`,
+      [id]
+    );
+
+    await logEvent(req.user.id, 'WEBSITE_ENABLED', req.ip, {
+      website_id: web.website_id,
+      name: web.name || web.website_name,
+    });
+
+    res.json({
+      success: true,
+      message: `Website ${web.website_id} has been enabled.`,
+      status: 'ACTIVE',
+    });
+  } catch (err) {
+    console.error('[SuperAdmin] Failed to enable website:', err.message);
+    res.status(500).json({ success: false, error: 'Failed to enable website.' });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// POST /api/super-admin/websites/:id/disable
+// ---------------------------------------------------------------------------
+router.post('/websites/:id/disable', async (req, res) => {
+  const { id } = req.params;
+
+  try {
+    const existing = await query('SELECT id, website_id, name, website_name FROM websites WHERE id = $1', [id]);
+    if (existing.rows.length === 0) {
+      return res.status(404).json({ success: false, error: 'Website not found.' });
+    }
+
+    const web = existing.rows[0];
+
+    await query(
+      `UPDATE websites
+       SET status = 'DISABLED',
+           updated_at = NOW()
+       WHERE id = $1`,
+      [id]
+    );
+
+    await logEvent(req.user.id, 'WEBSITE_DISABLED', req.ip, {
+      website_id: web.website_id,
+      name: web.name || web.website_name,
+    });
+
+    res.json({
+      success: true,
+      message: `Website ${web.website_id} has been disabled.`,
+      status: 'DISABLED',
+    });
+  } catch (err) {
+    console.error('[SuperAdmin] Failed to disable website:', err.message);
+    res.status(500).json({ success: false, error: 'Failed to disable website.' });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// POST /api/super-admin/clients — Add Client Organization
+// ---------------------------------------------------------------------------
+router.post('/clients', async (req, res) => {
+  const { name } = req.body;
+  const cleanName = (name || '').trim();
+
+  if (!cleanName) {
+    return res.status(400).json({ success: false, error: 'Organization name is required.' });
+  }
+
+  try {
+    const existing = await query('SELECT id FROM clients WHERE LOWER(name) = LOWER($1)', [cleanName]);
+    if (existing.rows.length > 0) {
+      return res.status(400).json({ success: false, error: 'An organization with this name already exists.' });
+    }
+
+    const insertRes = await query(
+      `INSERT INTO clients (name, is_active)
+       VALUES ($1, TRUE)
+       RETURNING id, name, is_active, created_at`,
+      [cleanName]
+    );
+
+    await logEvent(req.user.id, 'CLIENT_CREATED', req.ip, {
+      client_id: insertRes.rows[0].id,
+      name: cleanName,
+    });
+
+    res.status(201).json({
+      success: true,
+      message: 'Client organization created successfully.',
+      client: insertRes.rows[0],
+    });
+  } catch (err) {
+    console.error('[SuperAdmin] Failed to create client:', err.message);
+    res.status(500).json({ success: false, error: 'Failed to create client organization.' });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// GET /api/super-admin/users — List Users
+// ---------------------------------------------------------------------------
+router.get('/users', async (req, res) => {
+  const { role } = req.query;
+
+  try {
+    let sql = `
+      SELECT u.id, u.name, u.email, u.role, u.is_active, u.created_at, u.last_login_at,
+             c.name AS client_name, u.client_id
+      FROM users u
+      LEFT JOIN clients c ON u.client_id = c.id
+    `;
+    const params = [];
+    if (role) {
+      params.push(role);
+      sql += ` WHERE u.role = $1`;
+    }
+    sql += ` ORDER BY u.created_at DESC`;
+
+    const result = await query(sql, params);
+
+    res.json({
+      success: true,
+      users: result.rows,
+    });
+  } catch (err) {
+    console.error('[SuperAdmin] Failed to list users:', err.message);
+    res.status(500).json({ success: false, error: 'Failed to retrieve users.' });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// POST /api/super-admin/users — Create User
+// ---------------------------------------------------------------------------
+router.post('/users', async (req, res) => {
+  const { name, email, role, password, client_id } = req.body;
+  const cleanName = (name || '').trim();
+  const cleanEmail = (email || '').trim().toLowerCase();
+
+  if (!cleanName || !cleanEmail || !role || !password) {
+    return res.status(400).json({ success: false, error: 'Name, email, role, and password are required.' });
+  }
+
+  const validRoles = ['SUPER_ADMIN', 'ADMIN', 'ANALYST'];
+  if (!validRoles.includes(role)) {
+    return res.status(400).json({ success: false, error: 'Invalid user role.' });
+  }
+
+  if ((role === 'ADMIN' || role === 'ANALYST') && !client_id) {
+    return res.status(400).json({ success: false, error: 'Client organization is required for Admin and Analyst roles.' });
+  }
+
+  try {
+    const existing = await query('SELECT id FROM users WHERE LOWER(email) = LOWER($1)', [cleanEmail]);
+    if (existing.rows.length > 0) {
+      return res.status(400).json({ success: false, error: 'A user with this email address already exists.' });
+    }
+
+    const passwordHash = await bcrypt.hash(password, 12);
+    const insertRes = await query(
+      `INSERT INTO users (name, email, password_hash, role, client_id, is_active)
+       VALUES ($1, $2, $3, $4, $5, TRUE)
+       RETURNING id, name, email, role, client_id, is_active, created_at`,
+      [cleanName, cleanEmail, passwordHash, role, role === 'SUPER_ADMIN' ? null : client_id]
+    );
+
+    await logEvent(req.user.id, 'USER_CREATED', req.ip, {
+      new_user_id: insertRes.rows[0].id,
+      email: cleanEmail,
+      role,
+    });
+
+    res.status(201).json({
+      success: true,
+      message: 'User created successfully.',
+      user: insertRes.rows[0],
+    });
+  } catch (err) {
+    console.error('[SuperAdmin] Failed to create user:', err.message);
+    res.status(500).json({ success: false, error: 'Failed to create user.' });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// GET /api/super-admin/security — Security Overview
+// ---------------------------------------------------------------------------
+router.get('/security', async (req, res) => {
+  try {
+    res.json({
+      success: true,
+      overview: {
+        activeThreats: 0,
+        criticalIncidents: 0,
+        flaggedAlerts: 0,
+        platformStatus: 'Operational',
+      },
+    });
+  } catch (err) {
+    console.error('[SuperAdmin] Failed to fetch security overview:', err.message);
+    res.status(500).json({ success: false, error: 'Failed to retrieve security overview.' });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// GET /api/super-admin/audit-logs — Audit Logs
+// ---------------------------------------------------------------------------
+router.get('/audit-logs', async (req, res) => {
+  const page = Math.max(1, parseInt(req.query.page || '1', 10));
+  const limit = Math.min(100, Math.max(1, parseInt(req.query.limit || '50', 10)));
+  const offset = (page - 1) * limit;
+
+  try {
+    const [countRes, logsRes] = await Promise.all([
+      query('SELECT COUNT(*) FROM audit_logs'),
+      query(
+        `SELECT a.id, a.user_id, a.event_type, a.ip_address, a.metadata, a.created_at,
+                u.name AS user_name, u.email AS user_email, u.role AS user_role
+         FROM audit_logs a
+         LEFT JOIN users u ON a.user_id = u.id
+         ORDER BY a.created_at DESC
+         LIMIT $1 OFFSET $2`,
+        [limit, offset]
+      ),
+    ]);
+
+    res.json({
+      success: true,
+      logs: logsRes.rows,
+      total: parseInt(countRes.rows[0]?.count || 0, 10),
+      page,
+      limit,
+    });
+  } catch (err) {
+    console.error('[SuperAdmin] Failed to fetch audit logs:', err.message);
+    res.status(500).json({ success: false, error: 'Failed to retrieve audit logs.' });
+  }
+});
+
+module.exports = router;
