@@ -1,13 +1,17 @@
 /**
  * SuperAdminSidebar.jsx
  *
- * Left navigation sidebar for the Super Admin panel.
- * Collapses to icon-only mode on narrower screens.
+ * Premium Platform Management Navigation Sidebar.
+ * Groups: Dashboard | Management | Support | Platform | Audit
+ *
+ * FIXES:
+ * - Sidebar collapse button is always visible even when sidebar is collapsed.
+ * - Corrected nav links point to proper dedicated routes.
+ * - Proper alignment: icons fixed-width, labels consistent x-position.
  *
  * Props:
- *   collapsed  : boolean
- *   onToggle   : () => void
- *   currentPath: string  (current pathname for active link highlighting)
+ *   collapsed : boolean
+ *   onToggle  : () => void
  */
 import React from 'react';
 import { Link, useLocation } from 'react-router-dom';
@@ -15,164 +19,102 @@ import {
   LayoutDashboard,
   Building2,
   Globe,
+  UserCog,
   Users,
-  ShieldAlert,
-  ScrollText,
+  Shield,
+  Headphones,
+  KeyRound,
+  Plug,
   Settings,
+  Mail,
+  Activity,
+  History,
   ChevronLeft,
   ChevronRight,
-  UserCog,
-  UserCheck,
-  UserPlus,
-  PlusCircle,
-  ListFilter,
   LogOut,
-  Shield,
 } from 'lucide-react';
 import logoImg from '../../assets/images/soc-copilot-logo.png';
 import { getSessionUser, clearSession } from '../../services/authApi';
 
-// ---------------------------------------------------------------------------
-// Navigation tree
-// ---------------------------------------------------------------------------
-const NAV = [
+/* ─────────────────────────────────────────────────────────
+   Navigation definition — all routes corrected
+   ───────────────────────────────────────────────────────── */
+const NAV_GROUPS = [
   {
-    id: 'dashboard',
-    label: 'Dashboard',
-    icon: LayoutDashboard,
-    to: '/super-admin',
-    exact: true,
-  },
-  {
-    id: 'clients',
-    label: 'Clients',
-    icon: Building2,
-    children: [
-      { id: 'clients-all',  label: 'All Clients',  icon: ListFilter, to: '/super-admin/clients' },
-      { id: 'clients-new',  label: 'Add Client',   icon: PlusCircle, to: '/super-admin/clients/new' },
+    id: 'main',
+    label: null,
+    items: [
+      { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, to: '/super-admin', exact: true },
     ],
   },
   {
-    id: 'websites',
-    label: 'Websites',
-    icon: Globe,
-    children: [
-      { id: 'websites-all', label: 'All Websites',       icon: ListFilter, to: '/super-admin/websites' },
-      { id: 'websites-new', label: 'Register Website',   icon: PlusCircle, to: '/super-admin/websites/new' },
+    id: 'management',
+    label: 'Management',
+    items: [
+      { id: 'clients',     label: 'Clients',                icon: Building2, to: '/super-admin/clients' },
+      { id: 'websites',    label: 'Websites & Applications', icon: Globe,     to: '/super-admin/websites' },
+      { id: 'admins',      label: 'Admins',                 icon: UserCog,   to: '/super-admin/users/admins' },
+      { id: 'analysts',    label: 'Analysts',               icon: Users,     to: '/super-admin/users/analysts' },
+      { id: 'superadmins', label: 'Super Admins',           icon: Shield,    to: '/super-admin/users' },
     ],
   },
   {
-    id: 'users',
-    label: 'Users',
-    icon: Users,
-    children: [
-      { id: 'users-admins',    label: 'Admins',       icon: UserCog,   to: '/super-admin/users/admins' },
-      { id: 'users-analysts',  label: 'Analysts',     icon: UserCheck, to: '/super-admin/users/analysts' },
-      { id: 'users-new',       label: 'Create User',  icon: UserPlus,  to: '/super-admin/users/new' },
+    id: 'support',
+    label: 'Support',
+    items: [
+      { id: 'support-req', label: 'Support Requests', icon: Headphones, to: '/super-admin/support-requests' },
+      { id: 'account',     label: 'Account & Access',  icon: KeyRound,   to: '/super-admin/account-access' },
     ],
   },
   {
-    id: 'security',
-    label: 'Security Overview',
-    icon: ShieldAlert,
-    to: '/super-admin/security',
+    id: 'platform',
+    label: 'Platform',
+    items: [
+      { id: 'integrations',  label: 'Integrations',          icon: Plug,     to: '/super-admin/integrations' },
+      { id: 'plat-settings', label: 'Platform Settings',     icon: Settings, to: '/super-admin/platform-settings' },
+      { id: 'email',         label: 'Email & Notifications', icon: Mail,     to: '/super-admin/email-notifications' },
+      { id: 'health',        label: 'Platform Health',       icon: Activity, to: '/super-admin/platform-health' },
+    ],
   },
   {
     id: 'audit',
-    label: 'Audit Logs',
-    icon: ScrollText,
-    to: '/super-admin/audit-logs',
-  },
-  {
-    id: 'settings',
-    label: 'Settings',
-    icon: Settings,
-    to: '/super-admin/settings',
+    label: 'Audit',
+    items: [
+      { id: 'activity', label: 'Management Activity', icon: History, to: '/super-admin/management-activity' },
+    ],
   },
 ];
 
-// ---------------------------------------------------------------------------
-// NavItem — single row (may have children)
-// ---------------------------------------------------------------------------
-function NavItem({ item, collapsed, currentPath }) {
-  const [open, setOpen] = React.useState(() => {
-    if (!item.children) return false;
-    return item.children.some((c) => currentPath.startsWith(c.to));
-  });
-
+/* ─────────────────────────────────────────────────────────
+   NavLink — fixed icon width ensures alignment
+   ───────────────────────────────────────────────────────── */
+function NavLink({ item, collapsed, currentPath }) {
+  // For /super-admin (dashboard), use exact match. For others, prefix match but avoid /super-admin/users matching /super-admin/users/admins as "super-admins"
   const isActive = item.exact
     ? currentPath === item.to
-    : item.to && currentPath.startsWith(item.to);
-
-  if (item.children) {
-    const Icon = item.icon;
-    const anyChildActive = item.children.some((c) => currentPath.startsWith(c.to));
-
-    return (
-      <div className="sa-nav-group">
-        <button
-          className={`sa-nav-item sa-nav-parent${anyChildActive ? ' active' : ''}`}
-          onClick={() => !collapsed && setOpen((v) => !v)}
-          aria-label={item.label}
-          title={collapsed ? item.label : undefined}
-        >
-          <span className="sa-nav-icon">
-            <Icon size={16} strokeWidth={1.8} />
-          </span>
-          {!collapsed && (
-            <>
-              <span className="sa-nav-label">{item.label}</span>
-              <span className={`sa-nav-chevron${open ? ' open' : ''}`}>
-                <ChevronRight size={12} strokeWidth={2} />
-              </span>
-            </>
-          )}
-        </button>
-
-        {!collapsed && open && (
-          <div className="sa-nav-children">
-            {item.children.map((child) => {
-              const CIcon = child.icon;
-              const childActive = currentPath === child.to || currentPath.startsWith(child.to + '/');
-              return (
-                <Link
-                  key={child.id}
-                  to={child.to}
-                  className={`sa-nav-item sa-nav-child${childActive ? ' active' : ''}`}
-                  aria-label={child.label}
-                >
-                  <span className="sa-nav-icon">
-                    <CIcon size={13} strokeWidth={1.8} />
-                  </span>
-                  <span className="sa-nav-label">{child.label}</span>
-                </Link>
-              );
-            })}
-          </div>
-        )}
-      </div>
-    );
-  }
+    : currentPath === item.to || (currentPath.startsWith(item.to + '/') && item.to !== '/super-admin/users');
 
   const Icon = item.icon;
+
   return (
     <Link
       to={item.to}
       className={`sa-nav-item${isActive ? ' active' : ''}`}
       aria-label={item.label}
+      aria-current={isActive ? 'page' : undefined}
       title={collapsed ? item.label : undefined}
     >
       <span className="sa-nav-icon">
-        <Icon size={16} strokeWidth={1.8} />
+        <Icon size={15} strokeWidth={1.9} />
       </span>
       {!collapsed && <span className="sa-nav-label">{item.label}</span>}
     </Link>
   );
 }
 
-// ---------------------------------------------------------------------------
-// Sidebar
-// ---------------------------------------------------------------------------
+/* ─────────────────────────────────────────────────────────
+   Sidebar
+   ───────────────────────────────────────────────────────── */
 export default function SuperAdminSidebar({ collapsed, onToggle }) {
   const { pathname } = useLocation();
   const user = getSessionUser();
@@ -183,44 +125,73 @@ export default function SuperAdminSidebar({ collapsed, onToggle }) {
   }
 
   return (
-    <aside className={`sa-sidebar${collapsed ? ' collapsed' : ''}`} aria-label="Platform navigation">
-      {/* ---- Logo + Wordmark ---- */}
+    <aside
+      className={`sa-sidebar${collapsed ? ' collapsed' : ''}`}
+      aria-label="Platform navigation"
+    >
+      {/* ── Logo + Collapse button area ── */}
       <div className="sa-sidebar-header">
-        <div className="sa-sidebar-logo">
-          <img src={logoImg} alt="SOC CoPilot" className="sa-logo-img" />
-          {!collapsed && (
-            <div className="sa-logo-text">
-              <span className="sa-logo-name">SOC CoPilot</span>
-              <span className="sa-logo-sub">Platform Admin</span>
-            </div>
-          )}
-        </div>
+        {collapsed ? (
+          /* Collapsed: small logo centered */
+          <div className="sa-sidebar-logo sa-sidebar-logo--sm">
+            <img src={logoImg} alt="SOC CoPilot" className="sa-logo-img-sm" />
+          </div>
+        ) : (
+          /* Expanded: full-width logo */
+          <div className="sa-sidebar-logo-wide">
+            <img src={logoImg} alt="SOC CoPilot" className="sa-logo-img-wide" />
+          </div>
+        )}
+
+        {/* Collapse toggle — always visible */}
         <button
           className="sa-collapse-btn"
           onClick={onToggle}
           aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-          title={collapsed ? 'Expand' : 'Collapse'}
+          title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
         >
-          {collapsed ? <ChevronRight size={14} strokeWidth={2} /> : <ChevronLeft size={14} strokeWidth={2} />}
+          {collapsed
+            ? <ChevronRight size={13} strokeWidth={2.2} />
+            : <ChevronLeft  size={13} strokeWidth={2.2} />}
         </button>
       </div>
 
-      {/* ---- Section label ---- */}
-      {!collapsed && (
-        <div className="sa-nav-section-label">
-          <Shield size={9} strokeWidth={2} />
-          <span>PLATFORM ADMINISTRATION</span>
-        </div>
-      )}
-
-      {/* ---- Nav items ---- */}
+      {/* ── Navigation ── */}
       <nav className="sa-nav" aria-label="Super Admin navigation">
-        {NAV.map((item) => (
-          <NavItem key={item.id} item={item} collapsed={collapsed} currentPath={pathname} />
+        {NAV_GROUPS.map((group) => (
+          <React.Fragment key={group.id}>
+            {/* Section separator line (collapsed state shows a thin line instead of label) */}
+            {group.id !== 'main' && (
+              collapsed
+                ? <div className="sa-nav-section-divider" aria-hidden="true" />
+                : <div className="sa-nav-section-label"><span>{group.label.toUpperCase()}</span></div>
+            )}
+            {group.items.map((item) => (
+              <NavLink
+                key={item.id}
+                item={item}
+                collapsed={collapsed}
+                currentPath={pathname}
+              />
+            ))}
+          </React.Fragment>
         ))}
       </nav>
 
-      {/* ---- Footer: profile + logout ---- */}
+      {/* ── Bottom branding card (expanded only) ── */}
+      {!collapsed && (
+        <div className="sa-sidebar-branding">
+          <img src={logoImg} alt="" className="sa-branding-logo-icon" aria-hidden="true" />
+          <div className="sa-branding-lines">
+            <span className="sa-branding-line sa-branding-line--primary">One Platform</span>
+            <span className="sa-branding-line">Multiple Organizations</span>
+            <span className="sa-branding-line">A Safer Digital World</span>
+          </div>
+          <span className="sa-branding-copy">© 2025 SOC CoPilot</span>
+        </div>
+      )}
+
+      {/* ── Footer: profile + logout ── */}
       <div className="sa-sidebar-footer">
         {!collapsed && user && (
           <div className="sa-sidebar-profile">
@@ -229,14 +200,14 @@ export default function SuperAdminSidebar({ collapsed, onToggle }) {
             </div>
             <div className="sa-profile-info">
               <span className="sa-profile-name">{user.name || 'Super Admin'}</span>
-              <span className="sa-profile-role">SUPER ADMIN</span>
+              <span className="sa-profile-role">Super Admin</span>
             </div>
           </div>
         )}
         <button
           className="sa-logout-btn"
           onClick={handleLogout}
-          aria-label="Sign out of Super Admin"
+          aria-label="Sign out"
           title="Sign out"
         >
           <LogOut size={14} strokeWidth={1.8} />

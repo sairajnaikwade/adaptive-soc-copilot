@@ -21,10 +21,19 @@ export default function ClientsPage() {
       setLoading(true);
       setError(null);
       try {
-        const { ok, data } = await fetchClients();
+        const { ok, status, data } = await fetchClients();
         if (cancelled) return;
-        if (ok && data.success) setClients(data.clients);
-        else setError(data.error || 'Unable to load client organizations.');
+        if (ok && data.success) {
+          setClients(data.clients || []);
+        } else {
+          if (status === 401) {
+            setError(data.error || 'Session expired. Please sign in again.');
+          } else if (status === 403) {
+            setError(data.error || 'Access denied. Insufficient permissions.');
+          } else {
+            setError(data.error || 'Unable to load client organizations.');
+          }
+        }
       } catch {
         if (!cancelled) setError('Network error. Please try again.');
       } finally {
@@ -51,7 +60,29 @@ export default function ClientsPage() {
 
         <div className="sa-card">
           {loading && <div className="sa-loading-row">Loading client organizations…</div>}
-          {error   && <div className="sa-error-row">{error}</div>}
+          {error && (
+            <div className="sa-error-row" style={{ padding: '24px 16px', textAlign: 'center' }}>
+              <p style={{ margin: 0, color: '#ff6b7a', fontWeight: 500 }}>{error}</p>
+              {error.includes('Session expired') || error.includes('sign in') ? (
+                <a
+                  href="/super-admin/login"
+                  className="sa-btn sa-btn-primary"
+                  style={{ marginTop: 12, display: 'inline-flex' }}
+                >
+                  Sign In Again
+                </a>
+              ) : (
+                <button
+                  type="button"
+                  className="sa-btn sa-btn-primary"
+                  onClick={() => window.location.reload()}
+                  style={{ marginTop: 12 }}
+                >
+                  Try Again
+                </button>
+              )}
+            </div>
+          )}
           {!loading && !error && clients.length === 0 && (
             <div className="sa-empty-state">
               <Building2 size={28} strokeWidth={1.2} className="sa-empty-icon" />

@@ -1,4 +1,4 @@
-﻿import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Shield,
   Mail,
@@ -174,7 +174,7 @@ export default function LoginContainer({ mode = 'client' }) {
         setTimeout(() => {
           const role = data.user.role;
           if (role === 'SUPER_ADMIN') {
-            window.location.href = '/super-admin/dashboard';
+            window.location.href = '/super-admin';
           } else {
             window.location.href = '/dashboard';
           }

@@ -1,18 +1,17 @@
 /**
  * SuperAdminTopbar.jsx
  *
- * Top navigation bar for the Super Admin panel.
- *
- * Props:
- *   pageTitle   : string  — current page name
- *   onMenuToggle: () => void — for mobile hamburger
+ * Premium top header — Super Admin panel.
+ * Left  : hamburger (mobile) + search with Ctrl K hint
+ * Right : bell (notification badge) + help + separator + avatar profile
  */
 import React from 'react';
 import {
-  Bell,
   Menu,
-  Shield,
-  CheckCircle,
+  Search,
+  Bell,
+  HelpCircle,
+  ChevronDown,
 } from 'lucide-react';
 import { getSessionUser } from '../../services/authApi';
 
@@ -22,49 +21,67 @@ export default function SuperAdminTopbar({ pageTitle, onMenuToggle }) {
 
   return (
     <header className="sa-topbar" role="banner">
-      {/* ---- Left: hamburger (mobile) + page title ---- */}
+
+      {/* ── Left: hamburger + search ── */}
       <div className="sa-topbar-left">
         <button
           className="sa-hamburger"
           onClick={onMenuToggle}
           aria-label="Toggle navigation menu"
         >
-          <Menu size={18} strokeWidth={2} />
+          <Menu size={17} strokeWidth={2} />
         </button>
 
-        <div className="sa-topbar-title-wrap">
-          <h1 className="sa-topbar-title">{pageTitle}</h1>
-          <span className="sa-topbar-breadcrumb">SOC CoPilot Platform</span>
-        </div>
+        <label className="sa-search-field" htmlFor="sa-global-search" aria-label="Search platform">
+          <Search size={14} strokeWidth={2} className="sa-search-ico" />
+          <input
+            id="sa-global-search"
+            type="search"
+            placeholder="Search clients, websites, users, requests..."
+            autoComplete="off"
+            spellCheck="false"
+          />
+          <kbd className="sa-search-kbd" aria-label="Keyboard shortcut Control K">
+            Ctrl K
+          </kbd>
+        </label>
       </div>
 
-      {/* ---- Right: status + notifications + profile ---- */}
+      {/* ── Right: bell + help + separator + profile ── */}
       <div className="sa-topbar-right">
-        {/* System Status */}
-        <div className="sa-status-pill" title="Platform systems operational" aria-label="System status: operational">
-          <CheckCircle size={11} strokeWidth={2.5} className="sa-status-icon" />
-          <span>Systems Operational</span>
-        </div>
 
-        {/* Notifications */}
-        <button className="sa-icon-btn" aria-label="Notifications" title="Notifications">
+        {/* Notifications with badge */}
+        <button className="sa-icon-btn sa-notif-btn" aria-label="Notifications — 3 unread" title="Notifications">
           <Bell size={16} strokeWidth={1.8} />
-          {/* Notification dot — hidden until backend provides count */}
-          {/* <span className="sa-notif-dot" /> */}
+          <span className="sa-notif-badge" aria-hidden="true">3</span>
         </button>
 
-        {/* Profile + role */}
-        <div className="sa-topbar-profile" aria-label={`Signed in as ${displayName}`}>
-          <div className="sa-topbar-avatar" aria-hidden="true">
-            {displayName.charAt(0).toUpperCase()}
-          </div>
+        {/* Help */}
+        <button className="sa-icon-btn" aria-label="Help & documentation" title="Help">
+          <HelpCircle size={16} strokeWidth={1.8} />
+        </button>
+
+        {/* Vertical divider */}
+        <div className="sa-topbar-divider" aria-hidden="true" />
+
+        {/* Profile */}
+        <div
+          className="sa-topbar-profile"
+          aria-label={`Signed in as ${displayName}, Super Admin`}
+          role="button"
+          tabIndex={0}
+        >
+          <div className="sa-topbar-avatar" aria-hidden="true">SA</div>
           <div className="sa-topbar-profile-info">
             <span className="sa-topbar-name">{displayName}</span>
-            <span className="sa-topbar-role">
-              <Shield size={9} strokeWidth={2.5} />
-              SUPER ADMIN
-            </span>
+            <span className="sa-topbar-role">Platform Owner</span>
           </div>
+          <ChevronDown
+            size={13}
+            strokeWidth={2}
+            className="sa-topbar-chevron"
+            aria-hidden="true"
+          />
         </div>
       </div>
     </header>

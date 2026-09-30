@@ -4,13 +4,6 @@
  *
  * Keeps API logic completely out of React components.
  * All functions return { ok, status, data } consistent with authApi.js.
- *
- * Currently these endpoints are NOT yet implemented on the backend.
- * Each function returns a well-structured stub so the UI can be built
- * without fake data — it will return empty arrays and zero counts.
- *
- * When the backend routes are added, replace the stub bodies with:
- *   return apiFetch('GET', '/clients');
  */
 
 import { getAccessToken } from './authApi';
@@ -34,41 +27,30 @@ async function apiFetch(method, path, body) {
     opts.body = JSON.stringify(body);
   }
 
-  const res = await fetch(`${BASE}${path}`, opts);
-
-  let data;
   try {
-    data = await res.json();
-  } catch {
-    data = { success: false, error: 'Server returned an unexpected response.' };
+    const res = await fetch(`${BASE}${path}`, opts);
+    let data;
+    try {
+      data = await res.json();
+    } catch {
+      data = { success: false, error: 'Server returned an unexpected response.' };
+    }
+    return { ok: res.ok, status: res.status, data };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 0,
+      data: { success: false, error: 'Network error. Please check server connectivity.' },
+    };
   }
-
-  return { ok: res.ok, status: res.status, data };
 }
 
 // ---------------------------------------------------------------------------
 // Dashboard
 // ---------------------------------------------------------------------------
-/** GET /api/super-admin/dashboard — platform overview metrics */
+/** GET /api/super-admin/dashboard/stats — platform real-time overview metrics */
 export async function fetchDashboardMetrics() {
-  // Stub: backend not yet implemented
-  return {
-    ok: true,
-    status: 200,
-    data: {
-      success: true,
-      metrics: {
-        totalClients:   0,
-        totalWebsites:  0,
-        totalAdmins:    0,
-        totalAnalysts:  0,
-        activeThreats:  0,
-        criticalIncidents: 0,
-        flaggedAlerts:  0,
-        platformTrust: '--',
-      },
-    },
-  };
+  return apiFetch('GET', '/dashboard/stats');
 }
 
 // ---------------------------------------------------------------------------
@@ -76,12 +58,7 @@ export async function fetchDashboardMetrics() {
 // ---------------------------------------------------------------------------
 /** GET /api/super-admin/clients */
 export async function fetchClients() {
-  // Stub: backend not yet implemented
-  return {
-    ok: true,
-    status: 200,
-    data: { success: true, clients: [] },
-  };
+  return apiFetch('GET', '/clients');
 }
 
 /** POST /api/super-admin/clients */
@@ -90,20 +67,54 @@ export async function createClient(payload) {
 }
 
 // ---------------------------------------------------------------------------
-// Websites
+// Websites & Applications
 // ---------------------------------------------------------------------------
 /** GET /api/super-admin/websites */
 export async function fetchWebsites() {
-  return {
-    ok: true,
-    status: 200,
-    data: { success: true, websites: [] },
-  };
+  return apiFetch('GET', '/websites');
 }
 
-/** POST /api/super-admin/websites */
-export async function createWebsite(payload) {
+/** POST /api/super-admin/websites — Register website & generate credentials */
+export async function registerWebsite(payload) {
   return apiFetch('POST', '/websites', payload);
+}
+
+/** Alias for createWebsite */
+export const createWebsite = registerWebsite;
+
+/** GET /api/super-admin/websites/:id */
+export async function getWebsite(id) {
+  return apiFetch('GET', `/websites/${id}`);
+}
+
+/** PUT /api/super-admin/websites/:id */
+export async function updateWebsite(id, payload) {
+  return apiFetch('PUT', `/websites/${id}`, payload);
+}
+
+/** DELETE /api/super-admin/websites/:id */
+export async function deleteWebsite(id) {
+  return apiFetch('DELETE', `/websites/${id}`);
+}
+
+/** POST /api/super-admin/websites/:id/regenerate-credentials */
+export async function regenerateCredentials(id) {
+  return apiFetch('POST', `/websites/${id}/regenerate-credentials`);
+}
+
+/** POST /api/super-admin/websites/:id/revoke-credentials */
+export async function revokeCredentials(id) {
+  return apiFetch('POST', `/websites/${id}/revoke-credentials`);
+}
+
+/** POST /api/super-admin/websites/:id/enable */
+export async function enableWebsite(id) {
+  return apiFetch('POST', `/websites/${id}/enable`);
+}
+
+/** POST /api/super-admin/websites/:id/disable */
+export async function disableWebsite(id) {
+  return apiFetch('POST', `/websites/${id}/disable`);
 }
 
 // ---------------------------------------------------------------------------
@@ -111,11 +122,7 @@ export async function createWebsite(payload) {
 // ---------------------------------------------------------------------------
 /** GET /api/super-admin/users */
 export async function fetchUsers() {
-  return {
-    ok: true,
-    status: 200,
-    data: { success: true, users: [] },
-  };
+  return apiFetch('GET', '/users');
 }
 
 /** POST /api/super-admin/users */
@@ -128,19 +135,7 @@ export async function createUser(payload) {
 // ---------------------------------------------------------------------------
 /** GET /api/super-admin/security */
 export async function fetchSecurityOverview() {
-  return {
-    ok: true,
-    status: 200,
-    data: {
-      success: true,
-      overview: {
-        activeThreats: 0,
-        criticalIncidents: 0,
-        flaggedAlerts: 0,
-        platformStatus: '--',
-      },
-    },
-  };
+  return apiFetch('GET', '/security');
 }
 
 // ---------------------------------------------------------------------------
@@ -148,9 +143,5 @@ export async function fetchSecurityOverview() {
 // ---------------------------------------------------------------------------
 /** GET /api/super-admin/audit-logs */
 export async function fetchAuditLogs({ page = 1, limit = 50 } = {}) {
-  return {
-    ok: true,
-    status: 200,
-    data: { success: true, logs: [], total: 0, page, limit },
-  };
+  return apiFetch('GET', `/audit-logs?page=${page}&limit=${limit}`);
 }
