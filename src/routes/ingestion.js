@@ -15,6 +15,7 @@ const express = require('express');
 const crypto = require('crypto');
 const { query } = require('../db/pool');
 const { logEvent } = require('../services/auditService');
+const { recordSecurityEvent } = require('../services/securityEventService');
 
 const router = express.Router();
 
@@ -32,10 +33,10 @@ router.post('/events', async (req, res) => {
   }
 
   try {
-    // 2. Lookup website by hashed API Key
+    // 2. Lookup website by hashed API Key (including client_id for multi-tenant binding)
     const apiKeyHash = crypto.createHash('sha256').update(apiKey).digest('hex');
     const webRes = await query(
-      `SELECT id, website_id, name, status, integration_status, secret_key_hash
+      `SELECT id, website_id, name, client_id, status, integration_status, secret_key_hash
        FROM websites
        WHERE api_key_hash = $1
        LIMIT 1`,
@@ -124,9 +125,16 @@ router.post('/events', async (req, res) => {
       [website.id]
     );
 
-    // 8. Return success response and record telemetry in audit_logs
-    const eventId = req.body.event_id || `evt_${crypto.randomBytes(8).toString('hex')}`;
+    // 8. Persist sanitized security telemetry event strictly bound to website & client_id
+    const recorded = await recordSecurityEvent({
+      website,
+      payload: req.body,
+      clientIp: req.ip,
+    });
 
+    const eventId = recorded ? recorded.event_id : (req.body.event_id || `evt_${crypto.randomBytes(8).toString('hex')}`);
+
+    // 9. Record in system audit log
     await logEvent(null, req.body.event_type || 'SECURITY_EVENT', req.ip, {
       website_id: website.website_id,
       website_name: website.name,

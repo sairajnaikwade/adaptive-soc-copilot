@@ -104,6 +104,7 @@ app.get('/api/health', async (req, res) => {
 // ---------------------------------------------------------------------------
 app.use('/api/auth', authRoutes);
 app.use('/api/super-admin', require('./routes/super-admin'));
+app.use('/api/security', require('./routes/security'));
 app.use('/api/ingestion', require('./routes/ingestion'));
 
 // ---------------------------------------------------------------------------

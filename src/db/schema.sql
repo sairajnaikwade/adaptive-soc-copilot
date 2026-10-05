@@ -103,3 +103,42 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 CREATE INDEX IF NOT EXISTS idx_audit_user_id    ON audit_logs(user_id);
 CREATE INDEX IF NOT EXISTS idx_audit_event_type ON audit_logs(event_type);
 CREATE INDEX IF NOT EXISTS idx_audit_created_at ON audit_logs(created_at DESC);
+
+-- ---- security_events ---------------------------------------
+-- Telemetry and security events ingested from protected client web applications.
+-- Strict tenant isolation via client_id. Telemetry is sanitized (no credentials stored).
+CREATE TABLE IF NOT EXISTS security_events (
+  id              UUID         PRIMARY KEY DEFAULT gen_random_uuid(),
+  event_id        VARCHAR(100) NOT NULL,
+  website_id      VARCHAR(50)  NOT NULL,
+  client_id       UUID         NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+  event_type      VARCHAR(100) NOT NULL,
+  timestamp       TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+  user_id         VARCHAR(255),
+  role            VARCHAR(100),
+  resource_type   VARCHAR(100),
+  endpoint        VARCHAR(500),
+  method          VARCHAR(20),
+  result          VARCHAR(50)  NOT NULL DEFAULT 'UNKNOWN',
+  severity        VARCHAR(20)  NOT NULL DEFAULT 'LOW'
+                    CHECK (severity IN ('LOW', 'MEDIUM', 'HIGH', 'CRITICAL')),
+  status          VARCHAR(30)  NOT NULL DEFAULT 'NEW'
+                    CHECK (status IN ('NEW', 'INVESTIGATING', 'FLAGGED', 'RESOLVED')),
+  ip_address      VARCHAR(45),
+  user_agent      TEXT,
+  metadata        JSONB        NOT NULL DEFAULT '{}'::jsonb,
+  flag_reason     TEXT,
+  flagged_by      UUID         REFERENCES users(id) ON DELETE SET NULL,
+  flagged_at      TIMESTAMPTZ,
+  created_at      TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_sec_events_client_id  ON security_events(client_id);
+CREATE INDEX IF NOT EXISTS idx_sec_events_website_id ON security_events(website_id);
+CREATE INDEX IF NOT EXISTS idx_sec_events_event_type ON security_events(event_type);
+CREATE INDEX IF NOT EXISTS idx_sec_events_timestamp  ON security_events(timestamp DESC);
+CREATE INDEX IF NOT EXISTS idx_sec_events_user_id    ON security_events(user_id);
+CREATE INDEX IF NOT EXISTS idx_sec_events_result     ON security_events(result);
+CREATE INDEX IF NOT EXISTS idx_sec_events_severity   ON security_events(severity);
+CREATE INDEX IF NOT EXISTS idx_sec_events_status     ON security_events(status);
+

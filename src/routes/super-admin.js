@@ -24,9 +24,25 @@ router.use(authenticateToken, requireRole('SUPER_ADMIN'));
 
 /**
  * Get the configured SOC Ingestion Endpoint.
+ * Supports configurable public base URLs or full endpoints:
+ *   - SOC_PUBLIC_URL       (e.g. https://designs-belongs-productions-until.trycloudflare.com)
+ *   - SOC_COPILOT_URL      (e.g. https://designs-belongs-productions-until.trycloudflare.com)
+ *   - SOC_INGESTION_ENDPOINT (e.g. https://designs-belongs-productions-until.trycloudflare.com/api/ingestion/events)
+ * Falls back to http://localhost:<PORT>/api/ingestion/events for local development.
  */
 function getIngestionEndpoint() {
-  return process.env.SOC_INGESTION_ENDPOINT || 'https://abc.trycloudflare.com/api/ingestion/events';
+  const rawUrl =
+    process.env.SOC_PUBLIC_URL ||
+    process.env.SOC_COPILOT_URL ||
+    process.env.SOC_INGESTION_ENDPOINT ||
+    process.env.PUBLIC_SOC_URL;
+
+  if (rawUrl && rawUrl.trim()) {
+    const clean = rawUrl.trim().replace(/\/+$/, '');
+    return clean.endsWith('/api/ingestion/events') ? clean : `${clean}/api/ingestion/events`;
+  }
+  const port = process.env.PORT || 3001;
+  return `http://localhost:${port}/api/ingestion/events`;
 }
 
 /**
@@ -190,15 +206,45 @@ function isValidUrl(string) {
   }
 }
 
+/**
+ * Automatically ensure that the PostgreSQL `clients` table has all necessary columns.
+ */
+async function ensureClientsSchema(dbClient) {
+  const q = dbClient ? dbClient.query.bind(dbClient) : query;
+  try {
+    await q(`
+      ALTER TABLE clients
+        ADD COLUMN IF NOT EXISTS email VARCHAR(255),
+        ADD COLUMN IF NOT EXISTS phone VARCHAR(50),
+        ADD COLUMN IF NOT EXISTS description TEXT,
+        ADD COLUMN IF NOT EXISTS client_code VARCHAR(30);
+    `);
+
+    // Backfill client_code for any clients without one
+    const rowsWithoutCode = await q(`SELECT id FROM clients WHERE client_code IS NULL ORDER BY created_at ASC`);
+    for (let i = 0; i < rowsWithoutCode.rows.length; i++) {
+      const code = `CLI-${String(i + 1).padStart(3, '0')}`;
+      await q(`UPDATE clients SET client_code = $1 WHERE id = $2`, [code, rowsWithoutCode.rows[i].id]);
+    }
+  } catch (err) {
+    console.warn('[SuperAdmin] Clients schema ensure notice:', err.message);
+  }
+}
+
 // ---------------------------------------------------------------------------
-// Clients List (for dropdown selector)
+// Clients List (for dropdown selector & management)
 // ---------------------------------------------------------------------------
 router.get('/clients', async (req, res) => {
   try {
+    await ensureClientsSchema();
     const result = await query(`
       SELECT 
         c.id, 
         c.name, 
+        c.email,
+        c.phone,
+        c.description,
+        c.client_code,
         c.is_active, 
         (CASE WHEN c.is_active THEN 'ACTIVE' ELSE 'INACTIVE' END) AS status,
         c.created_at,
@@ -209,7 +255,7 @@ router.get('/clients', async (req, res) => {
       FROM clients c
       LEFT JOIN websites w ON w.client_id = c.id
       LEFT JOIN users u ON u.client_id = c.id
-      GROUP BY c.id, c.name, c.is_active, c.created_at
+      GROUP BY c.id, c.name, c.email, c.phone, c.description, c.client_code, c.is_active, c.created_at
       ORDER BY c.name ASC
     `);
 
@@ -234,8 +280,20 @@ router.get('/dashboard/stats', async (req, res) => {
       usersRes,
       integRes
     ] = await Promise.all([
-      query('SELECT COUNT(*) FROM clients WHERE is_active = TRUE'),
-      query('SELECT COUNT(*) FROM websites'),
+      query(`
+        SELECT 
+          COUNT(*)::int AS total,
+          COUNT(CASE WHEN is_active = TRUE THEN 1 END)::int AS active,
+          COUNT(CASE WHEN is_active = FALSE THEN 1 END)::int AS inactive
+        FROM clients
+      `),
+      query(`
+        SELECT 
+          COUNT(*)::int AS total,
+          COUNT(CASE WHEN UPPER(status) = 'ACTIVE' THEN 1 END)::int AS active,
+          COUNT(CASE WHEN UPPER(status) = 'DISABLED' THEN 1 END)::int AS disabled
+        FROM websites
+      `),
       query(`
         SELECT role, COUNT(*) as count 
         FROM users 
@@ -249,8 +307,13 @@ router.get('/dashboard/stats', async (req, res) => {
       `),
     ]);
 
-    const totalClients = parseInt(clientsRes.rows[0]?.count || 0, 10);
-    const totalWebsites = parseInt(websitesRes.rows[0]?.count || 0, 10);
+    const totalClients = parseInt(clientsRes.rows[0]?.total || 0, 10);
+    const activeClients = parseInt(clientsRes.rows[0]?.active || 0, 10);
+    const inactiveClients = parseInt(clientsRes.rows[0]?.inactive || 0, 10);
+
+    const totalWebsites = parseInt(websitesRes.rows[0]?.total || 0, 10);
+    const activeWebsites = parseInt(websitesRes.rows[0]?.active || 0, 10);
+    const disabledWebsites = parseInt(websitesRes.rows[0]?.disabled || 0, 10);
 
     let clientAdmins = 0;
     let analysts = 0;
@@ -280,7 +343,11 @@ router.get('/dashboard/stats', async (req, res) => {
       success: true,
       stats: {
         totalClients,
+        activeClients,
+        inactiveClients,
         totalWebsites,
+        activeWebsites,
+        disabledWebsites,
         clientAdmins,
         analysts,
         superAdmins,
@@ -304,6 +371,7 @@ router.get('/dashboard/stats', async (req, res) => {
 // ---------------------------------------------------------------------------
 router.get('/websites', async (req, res) => {
   try {
+    await ensureWebsitesSchema();
     const result = await query(`
       SELECT 
         w.id,
@@ -441,14 +509,20 @@ router.post('/websites', async (req, res) => {
 
     await client.query('BEGIN');
 
-    // 2. Verify client exists
-    const clientCheck = await client.query('SELECT id, name FROM clients WHERE id = $1', [client_id]);
+    // 2. Verify client exists and is active
+    const clientCheck = await client.query('SELECT id, name, is_active FROM clients WHERE id = $1', [client_id]);
     if (clientCheck.rows.length === 0) {
       await client.query('ROLLBACK');
       console.warn(`[SuperAdmin] Registration rejected: Client ID ${client_id} not found in database.`);
-      return res.status(400).json({ success: false, error: 'Selected client organization does not exist.' });
+      return res.status(404).json({ success: false, error: 'Selected client organization does not exist.' });
     }
-    const clientName = clientCheck.rows[0].name;
+    const clientRecord = clientCheck.rows[0];
+    if (clientRecord.is_active === false) {
+      await client.query('ROLLBACK');
+      console.warn(`[SuperAdmin] Registration rejected: Client ID ${client_id} (${clientRecord.name}) is inactive.`);
+      return res.status(400).json({ success: false, error: 'Selected client organization is inactive. Please activate the client organization before registering websites.' });
+    }
+    const clientName = clientRecord.name;
 
     // 3. Prevent duplicate website URL for the same client
     const dupCheck = await client.query(
@@ -587,7 +661,7 @@ router.get('/websites/:id', async (req, res) => {
         c.name AS client_name
       FROM websites w
       LEFT JOIN clients c ON w.client_id = c.id
-      WHERE w.id = $1 OR w.website_id = $1`,
+      WHERE w.id::text = $1 OR w.website_id = $1`,
       [id]
     );
 
@@ -649,17 +723,18 @@ router.put('/websites/:id', async (req, res) => {
 
   try {
     // Check if website exists
-    const currentRes = await query('SELECT * FROM websites WHERE id = $1', [id]);
+    const currentRes = await query('SELECT * FROM websites WHERE id::text = $1 OR website_id = $1', [id]);
     if (currentRes.rows.length === 0) {
       return res.status(404).json({ success: false, error: 'Website not found.' });
     }
     const current = currentRes.rows[0];
+    const realId = current.id;
 
     // Check duplicate URL under same client
     if (cleanUrl.toLowerCase() !== current.website_url.toLowerCase()) {
       const dup = await query(
         'SELECT id FROM websites WHERE client_id = $1 AND LOWER(website_url) = LOWER($2) AND id != $3',
-        [current.client_id, cleanUrl, id]
+        [current.client_id, cleanUrl, realId]
       );
       if (dup.rows.length > 0) {
         return res.status(400).json({
@@ -686,7 +761,7 @@ router.put('/websites/:id', async (req, res) => {
         website_type || null,
         description ? description.trim() : '',
         environment || null,
-        id,
+        realId,
       ]
     );
 
@@ -714,13 +789,13 @@ router.delete('/websites/:id', async (req, res) => {
   const { id } = req.params;
 
   try {
-    const existing = await query('SELECT website_id, name, website_name FROM websites WHERE id = $1', [id]);
+    const existing = await query('SELECT id, website_id, name, website_name FROM websites WHERE id::text = $1 OR website_id = $1', [id]);
     if (existing.rows.length === 0) {
       return res.status(404).json({ success: false, error: 'Website not found.' });
     }
 
     const web = existing.rows[0];
-    await query('DELETE FROM websites WHERE id = $1', [id]);
+    await query('DELETE FROM websites WHERE id = $1', [web.id]);
 
     await logEvent(req.user.id, 'WEBSITE_DELETED', req.ip, {
       website_id: web.website_id,
@@ -745,7 +820,7 @@ router.post('/websites/:id/regenerate-credentials', async (req, res) => {
 
   try {
     const existing = await query(
-      'SELECT id, website_id, name, website_name, status FROM websites WHERE id = $1',
+      'SELECT id, website_id, name, website_name, status FROM websites WHERE id::text = $1 OR website_id = $1',
       [id]
     );
     if (existing.rows.length === 0) {
@@ -765,7 +840,7 @@ router.post('/websites/:id/regenerate-credentials', async (req, res) => {
            credentials_revoked_at = NULL,
            updated_at = NOW()
        WHERE id = $4`,
-      [apiKeyHash, apiKeyPrefix, secretKeyHash, id]
+      [apiKeyHash, apiKeyPrefix, secretKeyHash, web.id]
     );
 
     await logEvent(req.user.id, 'WEBSITE_CREDENTIALS_REGENERATED', req.ip, {
@@ -799,7 +874,7 @@ router.post('/websites/:id/revoke-credentials', async (req, res) => {
 
   try {
     const existing = await query(
-      'SELECT id, website_id, name, website_name FROM websites WHERE id = $1',
+      'SELECT id, website_id, name, website_name FROM websites WHERE id::text = $1 OR website_id = $1',
       [id]
     );
     if (existing.rows.length === 0) {
@@ -814,7 +889,7 @@ router.post('/websites/:id/revoke-credentials', async (req, res) => {
            credentials_revoked_at = NOW(),
            updated_at = NOW()
        WHERE id = $1`,
-      [id]
+      [web.id]
     );
 
     await logEvent(req.user.id, 'WEBSITE_CREDENTIALS_REVOKED', req.ip, {
@@ -840,7 +915,7 @@ router.post('/websites/:id/enable', async (req, res) => {
   const { id } = req.params;
 
   try {
-    const existing = await query('SELECT id, website_id, name, website_name FROM websites WHERE id = $1', [id]);
+    const existing = await query('SELECT id, website_id, name, website_name FROM websites WHERE id::text = $1 OR website_id = $1', [id]);
     if (existing.rows.length === 0) {
       return res.status(404).json({ success: false, error: 'Website not found.' });
     }
@@ -852,7 +927,7 @@ router.post('/websites/:id/enable', async (req, res) => {
        SET status = 'ACTIVE',
            updated_at = NOW()
        WHERE id = $1`,
-      [id]
+      [web.id]
     );
 
     await logEvent(req.user.id, 'WEBSITE_ENABLED', req.ip, {
@@ -878,7 +953,7 @@ router.post('/websites/:id/disable', async (req, res) => {
   const { id } = req.params;
 
   try {
-    const existing = await query('SELECT id, website_id, name, website_name FROM websites WHERE id = $1', [id]);
+    const existing = await query('SELECT id, website_id, name, website_name FROM websites WHERE id::text = $1 OR website_id = $1', [id]);
     if (existing.rows.length === 0) {
       return res.status(404).json({ success: false, error: 'Website not found.' });
     }
@@ -890,7 +965,7 @@ router.post('/websites/:id/disable', async (req, res) => {
        SET status = 'DISABLED',
            updated_at = NOW()
        WHERE id = $1`,
-      [id]
+      [web.id]
     );
 
     await logEvent(req.user.id, 'WEBSITE_DISABLED', req.ip, {
@@ -913,41 +988,204 @@ router.post('/websites/:id/disable', async (req, res) => {
 // POST /api/super-admin/clients — Add Client Organization
 // ---------------------------------------------------------------------------
 router.post('/clients', async (req, res) => {
-  const { name } = req.body;
+  const { name, email, phone, description, status, is_active } = req.body;
   const cleanName = (name || '').trim();
+  const cleanEmail = (email || '').trim().toLowerCase();
+  const cleanPhone = (phone || '').trim();
+  const cleanDesc = (description || '').trim();
+  const activeFlag = is_active !== undefined ? Boolean(is_active) : (status === 'INACTIVE' ? false : true);
 
   if (!cleanName) {
     return res.status(400).json({ success: false, error: 'Organization name is required.' });
   }
 
   try {
+    await ensureClientsSchema();
+
     const existing = await query('SELECT id FROM clients WHERE LOWER(name) = LOWER($1)', [cleanName]);
     if (existing.rows.length > 0) {
       return res.status(400).json({ success: false, error: 'An organization with this name already exists.' });
     }
 
+    // Determine sequential client code: CLI-001, CLI-002, etc.
+    const maxRes = await query(`
+      SELECT client_code FROM clients
+      WHERE client_code IS NOT NULL AND client_code ~ '^CLI-[0-9]+$'
+      ORDER BY CAST(SUBSTRING(client_code FROM 5) AS INTEGER) DESC
+      LIMIT 1
+    `);
+    let nextNum = 1;
+    if (maxRes.rows.length > 0 && maxRes.rows[0].client_code) {
+      const m = maxRes.rows[0].client_code.match(/^CLI-(\d+)$/);
+      if (m) nextNum = parseInt(m[1], 10) + 1;
+    }
+    const clientCode = `CLI-${String(nextNum).padStart(3, '0')}`;
+
     const insertRes = await query(
-      `INSERT INTO clients (name, is_active)
-       VALUES ($1, TRUE)
-       RETURNING id, name, is_active, created_at`,
-      [cleanName]
+      `INSERT INTO clients (name, email, phone, description, client_code, is_active)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       RETURNING id, name, email, phone, description, client_code, is_active, created_at`,
+      [cleanName, cleanEmail || null, cleanPhone || null, cleanDesc || null, clientCode, activeFlag]
     );
 
+    const createdClient = insertRes.rows[0];
+
     await logEvent(req.user.id, 'CLIENT_CREATED', req.ip, {
-      client_id: insertRes.rows[0].id,
+      client_id: createdClient.id,
+      client_code: clientCode,
       name: cleanName,
+      email: cleanEmail,
     });
 
     res.status(201).json({
       success: true,
       message: 'Client organization created successfully.',
-      client: insertRes.rows[0],
+      client: {
+        ...createdClient,
+        status: createdClient.is_active ? 'ACTIVE' : 'INACTIVE',
+        websiteCount: 0,
+        adminCount: 0,
+        analystCount: 0,
+      },
     });
   } catch (err) {
     console.error('[SuperAdmin] Failed to create client:', err.message);
     res.status(500).json({ success: false, error: 'Failed to create client organization.' });
   }
 });
+
+// ---------------------------------------------------------------------------
+// GET /api/super-admin/clients/:id — Single Client Details
+// ---------------------------------------------------------------------------
+router.get('/clients/:id', async (req, res) => {
+  const { id } = req.params;
+
+  try {
+    await ensureClientsSchema();
+    const result = await query(
+      `SELECT 
+        c.id, 
+        c.name, 
+        c.email,
+        c.phone,
+        c.description,
+        c.client_code,
+        c.is_active, 
+        (CASE WHEN c.is_active THEN 'ACTIVE' ELSE 'INACTIVE' END) AS status,
+        c.created_at,
+        c.created_at AS "createdAt",
+        COUNT(DISTINCT w.id)::int AS "websiteCount",
+        COUNT(DISTINCT CASE WHEN u.role = 'ADMIN' THEN u.id END)::int AS "adminCount",
+        COUNT(DISTINCT CASE WHEN u.role = 'ANALYST' THEN u.id END)::int AS "analystCount"
+      FROM clients c
+      LEFT JOIN websites w ON w.client_id = c.id
+      LEFT JOIN users u ON u.client_id = c.id
+      WHERE c.id = $1
+      GROUP BY c.id, c.name, c.email, c.phone, c.description, c.client_code, c.is_active, c.created_at`,
+      [id]
+    );
+
+    if (result.rows.length === 0) {
+      return res.status(404).json({ success: false, error: 'Client organization not found.' });
+    }
+
+    res.json({
+      success: true,
+      client: result.rows[0],
+    });
+  } catch (err) {
+    console.error('[SuperAdmin] Failed to fetch client details:', err.message);
+    res.status(500).json({ success: false, error: 'Failed to retrieve client organization details.' });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// PATCH /api/super-admin/clients/:id/activate (or POST activate / enable)
+// ---------------------------------------------------------------------------
+const handleActivateClient = async (req, res) => {
+  const { id } = req.params;
+
+  try {
+    const existing = await query('SELECT id, name, client_code, is_active FROM clients WHERE id = $1', [id]);
+    if (existing.rows.length === 0) {
+      return res.status(404).json({ success: false, error: 'Client organization not found.' });
+    }
+
+    const client = existing.rows[0];
+
+    await query(
+      `UPDATE clients
+       SET is_active = TRUE,
+           updated_at = NOW()
+       WHERE id = $1`,
+      [id]
+    );
+
+    await logEvent(req.user.id, 'CLIENT_ACTIVATED', req.ip, {
+      client_id: client.id,
+      client_code: client.client_code,
+      name: client.name,
+    });
+
+    res.json({
+      success: true,
+      message: `Client organization "${client.name}" has been activated.`,
+      status: 'ACTIVE',
+      is_active: true,
+    });
+  } catch (err) {
+    console.error('[SuperAdmin] Failed to activate client:', err.message);
+    res.status(500).json({ success: false, error: 'Failed to activate client organization.' });
+  }
+};
+
+router.patch('/clients/:id/activate', handleActivateClient);
+router.post('/clients/:id/activate', handleActivateClient);
+router.post('/clients/:id/enable', handleActivateClient);
+
+// ---------------------------------------------------------------------------
+// PATCH /api/super-admin/clients/:id/deactivate (or POST deactivate / disable)
+// ---------------------------------------------------------------------------
+const handleDeactivateClient = async (req, res) => {
+  const { id } = req.params;
+
+  try {
+    const existing = await query('SELECT id, name, client_code, is_active FROM clients WHERE id = $1', [id]);
+    if (existing.rows.length === 0) {
+      return res.status(404).json({ success: false, error: 'Client organization not found.' });
+    }
+
+    const client = existing.rows[0];
+
+    await query(
+      `UPDATE clients
+       SET is_active = FALSE,
+           updated_at = NOW()
+       WHERE id = $1`,
+      [id]
+    );
+
+    await logEvent(req.user.id, 'CLIENT_DEACTIVATED', req.ip, {
+      client_id: client.id,
+      client_code: client.client_code,
+      name: client.name,
+    });
+
+    res.json({
+      success: true,
+      message: `Client organization "${client.name}" has been deactivated. Operational access has been paused.`,
+      status: 'INACTIVE',
+      is_active: false,
+    });
+  } catch (err) {
+    console.error('[SuperAdmin] Failed to deactivate client:', err.message);
+    res.status(500).json({ success: false, error: 'Failed to deactivate client organization.' });
+  }
+};
+
+router.patch('/clients/:id/deactivate', handleDeactivateClient);
+router.post('/clients/:id/deactivate', handleDeactivateClient);
+router.post('/clients/:id/disable', handleDeactivateClient);
 
 // ---------------------------------------------------------------------------
 // GET /api/super-admin/users — List Users
@@ -982,25 +1220,37 @@ router.get('/users', async (req, res) => {
 });
 
 // ---------------------------------------------------------------------------
-// POST /api/super-admin/users — Create User
+// POST /api/super-admin/users — Create User (Admin, Analyst, or Super Admin)
 // ---------------------------------------------------------------------------
 router.post('/users', async (req, res) => {
-  const { name, email, role, password, client_id } = req.body;
+  const { name, email, role, password, client_id, clientId, status, is_active } = req.body;
   const cleanName = (name || '').trim();
   const cleanEmail = (email || '').trim().toLowerCase();
+  const rawRole = (role || 'ADMIN').trim().toUpperCase();
+  const targetClientId = client_id || clientId || null;
+  const activeFlag = is_active !== undefined ? Boolean(is_active) : (status === 'INACTIVE' ? false : true);
 
-  if (!cleanName || !cleanEmail || !role || !password) {
-    return res.status(400).json({ success: false, error: 'Name, email, role, and password are required.' });
+  if (!cleanName || !cleanEmail || !rawRole) {
+    return res.status(400).json({ success: false, error: 'Name, email, and role are required.' });
   }
 
   const validRoles = ['SUPER_ADMIN', 'ADMIN', 'ANALYST'];
-  if (!validRoles.includes(role)) {
-    return res.status(400).json({ success: false, error: 'Invalid user role.' });
+  if (!validRoles.includes(rawRole)) {
+    return res.status(400).json({ success: false, error: 'Invalid user role specified.' });
   }
 
-  if ((role === 'ADMIN' || role === 'ANALYST') && !client_id) {
-    return res.status(400).json({ success: false, error: 'Client organization is required for Admin and Analyst roles.' });
+  // Security: Only an authenticated SUPER_ADMIN can create accounts (enforced at router level and verified here)
+  if (req.user?.role !== 'SUPER_ADMIN') {
+    return res.status(403).json({ success: false, error: 'Access denied. Only Super Admins can create user accounts.' });
   }
+
+  // Super Admin cannot belong to a client organization
+  const finalClientId = rawRole === 'SUPER_ADMIN' ? null : (targetClientId || null);
+
+  // Use provided password or generate secure initial temporary password
+  const userPassword = (password && password.trim().length >= 6)
+    ? password.trim()
+    : crypto.randomBytes(16).toString('hex') + '!Aa1';
 
   try {
     const existing = await query('SELECT id FROM users WHERE LOWER(email) = LOWER($1)', [cleanEmail]);
@@ -1008,28 +1258,164 @@ router.post('/users', async (req, res) => {
       return res.status(400).json({ success: false, error: 'A user with this email address already exists.' });
     }
 
-    const passwordHash = await bcrypt.hash(password, 12);
+    if (finalClientId) {
+      const clientExists = await query('SELECT id, name FROM clients WHERE id = $1', [finalClientId]);
+      if (clientExists.rows.length === 0) {
+        return res.status(400).json({ success: false, error: 'Selected client organization does not exist.' });
+      }
+    }
+
+    const passwordHash = await bcrypt.hash(userPassword, 12);
     const insertRes = await query(
       `INSERT INTO users (name, email, password_hash, role, client_id, is_active)
-       VALUES ($1, $2, $3, $4, $5, TRUE)
+       VALUES ($1, $2, $3, $4, $5, $6)
        RETURNING id, name, email, role, client_id, is_active, created_at`,
-      [cleanName, cleanEmail, passwordHash, role, role === 'SUPER_ADMIN' ? null : client_id]
+      [cleanName, cleanEmail, passwordHash, rawRole, finalClientId, activeFlag]
     );
 
+    const createdUser = insertRes.rows[0];
+
     await logEvent(req.user.id, 'USER_CREATED', req.ip, {
-      new_user_id: insertRes.rows[0].id,
+      new_user_id: createdUser.id,
       email: cleanEmail,
-      role,
+      name: cleanName,
+      role: rawRole,
+      client_id: finalClientId,
     });
 
     res.status(201).json({
       success: true,
-      message: 'User created successfully.',
-      user: insertRes.rows[0],
+      message: `${rawRole === 'SUPER_ADMIN' ? 'Super Admin' : rawRole} account created successfully.`,
+      user: createdUser,
     });
   } catch (err) {
     console.error('[SuperAdmin] Failed to create user:', err.message);
     res.status(500).json({ success: false, error: 'Failed to create user.' });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// POST /api/super-admin/users/:id/enable — Enable User Account
+// ---------------------------------------------------------------------------
+router.post('/users/:id/enable', async (req, res) => {
+  const { id } = req.params;
+
+  try {
+    const existing = await query('SELECT id, name, email, role, is_active FROM users WHERE id = $1', [id]);
+    if (existing.rows.length === 0) {
+      return res.status(404).json({ success: false, error: 'User not found.' });
+    }
+
+    const user = existing.rows[0];
+    await query('UPDATE users SET is_active = TRUE, updated_at = NOW() WHERE id = $1', [id]);
+
+    await logEvent(req.user.id, 'USER_ENABLED', req.ip, {
+      target_user_id: user.id,
+      email: user.email,
+      role: user.role,
+    });
+
+    res.json({
+      success: true,
+      message: `Account for ${user.name} has been enabled.`,
+    });
+  } catch (err) {
+    console.error('[SuperAdmin] Failed to enable user:', err.message);
+    res.status(500).json({ success: false, error: 'Failed to enable user account.' });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// POST /api/super-admin/users/:id/disable — Disable User Account (with Super Admin Safety)
+// ---------------------------------------------------------------------------
+router.post('/users/:id/disable', async (req, res) => {
+  const { id } = req.params;
+
+  try {
+    const existing = await query('SELECT id, name, email, role, is_active FROM users WHERE id = $1', [id]);
+    if (existing.rows.length === 0) {
+      return res.status(404).json({ success: false, error: 'User not found.' });
+    }
+
+    const user = existing.rows[0];
+
+    // Last Active Super Admin Safety enforcement
+    if (user.role === 'SUPER_ADMIN') {
+      const activeSuperAdmins = await query(
+        `SELECT COUNT(*) FROM users WHERE role = 'SUPER_ADMIN' AND is_active = TRUE AND id != $1`,
+        [id]
+      );
+      const remainingCount = parseInt(activeSuperAdmins.rows[0]?.count || 0, 10);
+      if (remainingCount < 1) {
+        return res.status(400).json({
+          success: false,
+          error: 'Cannot disable the last active Super Admin account. At least one active Super Admin is required to manage the platform.',
+        });
+      }
+    }
+
+    await query('UPDATE users SET is_active = FALSE, updated_at = NOW() WHERE id = $1', [id]);
+
+    await logEvent(req.user.id, 'USER_DISABLED', req.ip, {
+      target_user_id: user.id,
+      email: user.email,
+      role: user.role,
+    });
+
+    res.json({
+      success: true,
+      message: `Account for ${user.name} has been disabled.`,
+    });
+  } catch (err) {
+    console.error('[SuperAdmin] Failed to disable user:', err.message);
+    res.status(500).json({ success: false, error: 'Failed to disable user account.' });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// DELETE /api/super-admin/users/:id — Delete User Account (with Super Admin Safety)
+// ---------------------------------------------------------------------------
+router.delete('/users/:id', async (req, res) => {
+  const { id } = req.params;
+
+  try {
+    const existing = await query('SELECT id, name, email, role, is_active FROM users WHERE id = $1', [id]);
+    if (existing.rows.length === 0) {
+      return res.status(404).json({ success: false, error: 'User not found.' });
+    }
+
+    const user = existing.rows[0];
+
+    // Last Active Super Admin Safety enforcement
+    if (user.role === 'SUPER_ADMIN') {
+      const activeSuperAdmins = await query(
+        `SELECT COUNT(*) FROM users WHERE role = 'SUPER_ADMIN' AND is_active = TRUE AND id != $1`,
+        [id]
+      );
+      const remainingCount = parseInt(activeSuperAdmins.rows[0]?.count || 0, 10);
+      if (remainingCount < 1) {
+        return res.status(400).json({
+          success: false,
+          error: 'Cannot delete the last active Super Admin account. At least one active Super Admin is required to manage the platform.',
+        });
+      }
+    }
+
+    await query('DELETE FROM users WHERE id = $1', [id]);
+
+    await logEvent(req.user.id, 'USER_DELETED', req.ip, {
+      deleted_user_id: user.id,
+      email: user.email,
+      role: user.role,
+    });
+
+    res.json({
+      success: true,
+      message: `User ${user.name} (${user.email}) has been deleted.`,
+    });
+  } catch (err) {
+    console.error('[SuperAdmin] Failed to delete user:', err.message);
+    res.status(500).json({ success: false, error: 'Failed to delete user.' });
   }
 });
 
