@@ -2,16 +2,20 @@
  * SuperAdminSidebar.jsx
  *
  * Premium Platform Management Navigation Sidebar.
- * Groups: Dashboard | Management | Support | Platform | Audit
- *
- * FIXES:
- * - Sidebar collapse button is always visible even when sidebar is collapsed.
- * - Corrected nav links point to proper dedicated routes.
- * - Proper alignment: icons fixed-width, labels consistent x-position.
- *
- * Props:
- *   collapsed : boolean
- *   onToggle  : () => void
+ * Restructured hierarchy:
+ *   PLATFORM
+ *     Dashboard
+ *     Clients
+ *     Websites & Applications
+ *     Super Admins
+ *   SUPPORT
+ *     Support Requests
+ *   PLATFORM MANAGEMENT
+ *     Platform Health
+ *     Email & Notifications
+ *     Platform Settings
+ *   AUDIT
+ *     Management Activity
  */
 import React from 'react';
 import { Link, useLocation } from 'react-router-dom';
@@ -19,15 +23,11 @@ import {
   LayoutDashboard,
   Building2,
   Globe,
-  UserCog,
-  Users,
   Shield,
   Headphones,
-  KeyRound,
-  Plug,
-  Settings,
-  Mail,
   Activity,
+  Mail,
+  Settings,
   History,
   ChevronLeft,
   ChevronRight,
@@ -37,62 +37,51 @@ import logoImg from '../../assets/images/soc-copilot-logo.png';
 import { getSessionUser, clearSession } from '../../services/authApi';
 
 /* ─────────────────────────────────────────────────────────
-   Navigation definition — all routes corrected
+   Navigation definition — Website-centric platform model
    ───────────────────────────────────────────────────────── */
 const NAV_GROUPS = [
   {
-    id: 'main',
-    label: null,
+    id: 'platform',
+    label: 'Platform',
     items: [
-      { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, to: '/super-admin', exact: true },
-    ],
-  },
-  {
-    id: 'management',
-    label: 'Management',
-    items: [
-      { id: 'clients',     label: 'Clients',                icon: Building2, to: '/super-admin/clients' },
-      { id: 'websites',    label: 'Websites & Applications', icon: Globe,     to: '/super-admin/websites' },
-      { id: 'admins',      label: 'Admins',                 icon: UserCog,   to: '/super-admin/users/admins' },
-      { id: 'analysts',    label: 'Analysts',               icon: Users,     to: '/super-admin/users/analysts' },
-      { id: 'superadmins', label: 'Super Admins',           icon: Shield,    to: '/super-admin/users' },
+      { id: 'dashboard',   label: 'Dashboard',               icon: LayoutDashboard, to: '/super-admin', exact: true },
+      { id: 'clients',     label: 'Clients',                 icon: Building2,       to: '/super-admin/clients' },
+      { id: 'websites',    label: 'Websites & Applications', icon: Globe,           to: '/super-admin/websites' },
+      { id: 'super-admins',label: 'Super Admins',            icon: Shield,          to: '/super-admin/super-admins' },
     ],
   },
   {
     id: 'support',
     label: 'Support',
     items: [
-      { id: 'support-req', label: 'Support Requests', icon: Headphones, to: '/super-admin/support-requests' },
-      { id: 'account',     label: 'Account & Access',  icon: KeyRound,   to: '/super-admin/account-access' },
+      { id: 'support-req', label: 'Support Requests',        icon: Headphones,      to: '/super-admin/support-requests' },
     ],
   },
   {
-    id: 'platform',
-    label: 'Platform',
+    id: 'management',
+    label: 'Platform Management',
     items: [
-      { id: 'integrations',  label: 'Integrations',          icon: Plug,     to: '/super-admin/integrations' },
-      { id: 'plat-settings', label: 'Platform Settings',     icon: Settings, to: '/super-admin/platform-settings' },
-      { id: 'email',         label: 'Email & Notifications', icon: Mail,     to: '/super-admin/email-notifications' },
-      { id: 'health',        label: 'Platform Health',       icon: Activity, to: '/super-admin/platform-health' },
+      { id: 'health',        label: 'Platform Health',       icon: Activity,        to: '/super-admin/platform-health' },
+      { id: 'email',         label: 'Email & Notifications', icon: Mail,            to: '/super-admin/email-notifications' },
+      { id: 'plat-settings', label: 'Platform Settings',     icon: Settings,        to: '/super-admin/platform-settings' },
     ],
   },
   {
     id: 'audit',
     label: 'Audit',
     items: [
-      { id: 'activity', label: 'Management Activity', icon: History, to: '/super-admin/management-activity' },
+      { id: 'activity',      label: 'Management Activity',   icon: History,         to: '/super-admin/management-activity' },
     ],
   },
 ];
 
 /* ─────────────────────────────────────────────────────────
-   NavLink — fixed icon width ensures alignment
+   NavLink
    ───────────────────────────────────────────────────────── */
 function NavLink({ item, collapsed, currentPath }) {
-  // For /super-admin (dashboard), use exact match. For others, prefix match but avoid /super-admin/users matching /super-admin/users/admins as "super-admins"
   const isActive = item.exact
     ? currentPath === item.to
-    : currentPath === item.to || (currentPath.startsWith(item.to + '/') && item.to !== '/super-admin/users');
+    : currentPath === item.to || currentPath.startsWith(item.to + '/');
 
   const Icon = item.icon;
 
@@ -105,15 +94,16 @@ function NavLink({ item, collapsed, currentPath }) {
       title={collapsed ? item.label : undefined}
     >
       <span className="sa-nav-icon">
-        <Icon size={15} strokeWidth={1.9} />
+        <Icon size={16} strokeWidth={2} />
       </span>
       {!collapsed && <span className="sa-nav-label">{item.label}</span>}
+      {isActive && <span className="sa-nav-indicator" />}
     </Link>
   );
 }
 
 /* ─────────────────────────────────────────────────────────
-   Sidebar
+   Sidebar Component
    ───────────────────────────────────────────────────────── */
 export default function SuperAdminSidebar({ collapsed, onToggle }) {
   const { pathname } = useLocation();
@@ -129,21 +119,21 @@ export default function SuperAdminSidebar({ collapsed, onToggle }) {
       className={`sa-sidebar${collapsed ? ' collapsed' : ''}`}
       aria-label="Platform navigation"
     >
-      {/* ── Logo + Collapse button area ── */}
+      {/* ── Logo Header (Fixed & Stable) ── */}
       <div className="sa-sidebar-header">
-        {collapsed ? (
-          /* Collapsed: small logo centered */
-          <div className="sa-sidebar-logo sa-sidebar-logo--sm">
-            <img src={logoImg} alt="SOC CoPilot" className="sa-logo-img-sm" />
-          </div>
-        ) : (
-          /* Expanded: full-width logo */
-          <div className="sa-sidebar-logo-wide">
-            <img src={logoImg} alt="SOC CoPilot" className="sa-logo-img-wide" />
-          </div>
-        )}
+        <div className="sa-sidebar-logo-container">
+          {collapsed ? (
+            <div className="sa-sidebar-logo sa-sidebar-logo--sm">
+              <img src={logoImg} alt="SOC CoPilot" className="sa-logo-img-sm" />
+            </div>
+          ) : (
+            <div className="sa-sidebar-logo-wide">
+              <img src={logoImg} alt="SOC CoPilot Logo" className="sa-logo-img-wide" />
+            </div>
+          )}
+        </div>
 
-        {/* Collapse toggle — always visible */}
+        {/* Collapse toggle button */}
         <button
           className="sa-collapse-btn"
           onClick={onToggle}
@@ -159,12 +149,13 @@ export default function SuperAdminSidebar({ collapsed, onToggle }) {
       {/* ── Navigation ── */}
       <nav className="sa-nav" aria-label="Super Admin navigation">
         {NAV_GROUPS.map((group) => (
-          <React.Fragment key={group.id}>
-            {/* Section separator line (collapsed state shows a thin line instead of label) */}
-            {group.id !== 'main' && (
-              collapsed
-                ? <div className="sa-nav-section-divider" aria-hidden="true" />
-                : <div className="sa-nav-section-label"><span>{group.label.toUpperCase()}</span></div>
+          <div key={group.id} className="sa-nav-group">
+            {collapsed ? (
+              <div className="sa-nav-section-divider" aria-hidden="true" />
+            ) : (
+              <div className="sa-nav-section-label">
+                <span>{group.label.toUpperCase()}</span>
+              </div>
             )}
             {group.items.map((item) => (
               <NavLink
@@ -174,24 +165,22 @@ export default function SuperAdminSidebar({ collapsed, onToggle }) {
                 currentPath={pathname}
               />
             ))}
-          </React.Fragment>
+          </div>
         ))}
       </nav>
 
-      {/* ── Bottom branding card (expanded only) ── */}
+      {/* ── Bottom Branding / Platform Tag ── */}
       {!collapsed && (
         <div className="sa-sidebar-branding">
-          <img src={logoImg} alt="" className="sa-branding-logo-icon" aria-hidden="true" />
           <div className="sa-branding-lines">
-            <span className="sa-branding-line sa-branding-line--primary">One Platform</span>
-            <span className="sa-branding-line">Multiple Organizations</span>
-            <span className="sa-branding-line">A Safer Digital World</span>
+            <span className="sa-branding-line sa-branding-line--primary">SOC CoPilot Enterprise</span>
+            <span className="sa-branding-line">Platform Control Plane</span>
           </div>
-          <span className="sa-branding-copy">© 2025 SOC CoPilot</span>
+          <span className="sa-branding-copy">v2.4.0 • Enterprise Edition</span>
         </div>
       )}
 
-      {/* ── Footer: profile + logout ── */}
+      {/* ── Footer: Profile + Logout ── */}
       <div className="sa-sidebar-footer">
         {!collapsed && user && (
           <div className="sa-sidebar-profile">
@@ -199,8 +188,8 @@ export default function SuperAdminSidebar({ collapsed, onToggle }) {
               {(user.name || 'S').charAt(0).toUpperCase()}
             </div>
             <div className="sa-profile-info">
-              <span className="sa-profile-name">{user.name || 'Super Admin'}</span>
-              <span className="sa-profile-role">Super Admin</span>
+              <span className="sa-profile-name" title={user.name}>{user.name || 'Super Admin'}</span>
+              <span className="sa-profile-role">Root Administrator</span>
             </div>
           </div>
         )}
@@ -210,7 +199,7 @@ export default function SuperAdminSidebar({ collapsed, onToggle }) {
           aria-label="Sign out"
           title="Sign out"
         >
-          <LogOut size={14} strokeWidth={1.8} />
+          <LogOut size={15} strokeWidth={1.8} />
           {!collapsed && <span>Sign Out</span>}
         </button>
       </div>

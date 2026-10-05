@@ -14,7 +14,9 @@ import SuperAdminDashboard    from './pages/superadmin/SuperAdminDashboard';
 import ClientsPage            from './pages/superadmin/ClientsPage';
 import AddClientPage          from './pages/superadmin/AddClientPage';
 import WebsitesPage           from './pages/superadmin/WebsitesPage';
+import WebsiteDetailPage      from './pages/superadmin/WebsiteDetailPage';
 import RegisterWebsitePage    from './pages/superadmin/RegisterWebsitePage';
+import SuperAdminsPage        from './pages/superadmin/SuperAdminsPage';
 import UsersPage              from './pages/superadmin/UsersPage';
 import CreateUserPage         from './pages/superadmin/CreateUserPage';
 import SecurityOverviewPage   from './pages/superadmin/SecurityOverviewPage';
@@ -29,18 +31,188 @@ import EmailNotificationsPage from './pages/superadmin/EmailNotificationsPage';
 import PlatformHealthPage     from './pages/superadmin/PlatformHealthPage';
 import ManagementActivityPage from './pages/superadmin/ManagementActivityPage';
 
+// ---- Client pages & guards ----
+import RequireClientAuth   from './components/client/RequireClientAuth';
+import ClientDashboard     from './pages/client/ClientDashboard';
+import SecurityEventsPage  from './pages/client/SecurityEventsPage';
+import ThreatAlertsPage    from './pages/client/ThreatAlertsPage';
+import ProtectedAppsPage   from './pages/client/ProtectedAppsPage';
+import IncidentInvestigationPage from './pages/client/IncidentInvestigationPage';
+import AnalystFlagsPage    from './pages/client/AnalystFlagsPage';
+
 export default function App() {
   return (
     <BrowserRouter>
       <Routes>
         {/* ============================================================
-            Public login routes — unchanged
+            Public login routes — root, /login, /client/login, /super-admin/login
             ============================================================ */}
-        {/* Super Admin login — dedicated route, no role selector */}
-        <Route path="/super-admin/login" element={<SuperAdminLoginPage />} />
+        {/* Root route: / -> renders primary client login page */}
+        <Route path="/" element={<ClientLoginPage />} />
+        <Route path="/login" element={<ClientLoginPage />} />
 
         {/* Client login — Admin / Analyst roles only */}
         <Route path="/client/login" element={<ClientLoginPage />} />
+
+        {/* Super Admin login — dedicated route, no role selector */}
+        <Route path="/super-admin/login" element={<SuperAdminLoginPage />} />
+
+        {/* ============================================================
+            Client Organization (Admin & Analyst) protected area
+            RequireClientAuth checks session token + ADMIN/ANALYST role.
+            ============================================================ */}
+        <Route
+          path="/dashboard"
+          element={
+            <RequireClientAuth>
+              <ClientDashboard />
+            </RequireClientAuth>
+          }
+        />
+        <Route
+          path="/client/dashboard"
+          element={
+            <RequireClientAuth>
+              <ClientDashboard />
+            </RequireClientAuth>
+          }
+        />
+        <Route
+          path="/security/events"
+          element={
+            <RequireClientAuth>
+              <SecurityEventsPage />
+            </RequireClientAuth>
+          }
+        />
+        <Route
+          path="/security/alerts"
+          element={
+            <RequireClientAuth>
+              <ThreatAlertsPage />
+            </RequireClientAuth>
+          }
+        />
+        <Route
+          path="/security/incidents"
+          element={
+            <RequireClientAuth>
+              <ThreatAlertsPage />
+            </RequireClientAuth>
+          }
+        />
+        <Route
+          path="/security/applications"
+          element={
+            <RequireClientAuth>
+              <ProtectedAppsPage />
+            </RequireClientAuth>
+          }
+        />
+        <Route
+          path="/security/users"
+          element={
+            <RequireClientAuth>
+              <SecurityEventsPage />
+            </RequireClientAuth>
+          }
+        />
+        <Route
+          path="/security/timeline"
+          element={
+            <RequireClientAuth>
+              <SecurityEventsPage />
+            </RequireClientAuth>
+          }
+        />
+        <Route
+          path="/security/trust-scores"
+          element={
+            <RequireClientAuth>
+              <ThreatAlertsPage />
+            </RequireClientAuth>
+          }
+        />
+        <Route
+          path="/security/behaviour"
+          element={
+            <RequireClientAuth>
+              <ThreatAlertsPage />
+            </RequireClientAuth>
+          }
+        />
+        <Route
+          path="/security/honeypot"
+          element={
+            <RequireClientAuth>
+              <SecurityEventsPage />
+            </RequireClientAuth>
+          }
+        />
+        <Route
+          path="/security/investigate/:id"
+          element={
+            <RequireClientAuth>
+              <IncidentInvestigationPage />
+            </RequireClientAuth>
+          }
+        />
+        <Route
+          path="/security/investigate"
+          element={
+            <RequireClientAuth>
+              <IncidentInvestigationPage />
+            </RequireClientAuth>
+          }
+        />
+        <Route
+          path="/security/analyst-flags"
+          element={
+            <RequireClientAuth>
+              <AnalystFlagsPage />
+            </RequireClientAuth>
+          }
+        />
+        <Route
+          path="/security/feedback"
+          element={
+            <RequireClientAuth>
+              <ThreatAlertsPage />
+            </RequireClientAuth>
+          }
+        />
+        <Route
+          path="/security/reports"
+          element={
+            <RequireClientAuth>
+              <ProtectedAppsPage />
+            </RequireClientAuth>
+          }
+        />
+        <Route
+          path="/security/team"
+          element={
+            <RequireClientAuth>
+              <ProtectedAppsPage />
+            </RequireClientAuth>
+          }
+        />
+        <Route
+          path="/security/notifications"
+          element={
+            <RequireClientAuth>
+              <ThreatAlertsPage />
+            </RequireClientAuth>
+          }
+        />
+        <Route
+          path="/security/audit-logs"
+          element={
+            <RequireClientAuth>
+              <SecurityEventsPage />
+            </RequireClientAuth>
+          }
+        />
 
         {/* ============================================================
             Super Admin protected area
@@ -70,7 +242,7 @@ export default function App() {
           element={<RequireSuperAdmin><AddClientPage /></RequireSuperAdmin>}
         />
 
-        {/* Website management */}
+        {/* Website management & Website-Centric Panel */}
         <Route
           path="/super-admin/websites"
           element={<RequireSuperAdmin><WebsitesPage /></RequireSuperAdmin>}
@@ -79,19 +251,29 @@ export default function App() {
           path="/super-admin/websites/new"
           element={<RequireSuperAdmin><RegisterWebsitePage /></RequireSuperAdmin>}
         />
+        <Route
+          path="/super-admin/websites/:id"
+          element={<RequireSuperAdmin><WebsiteDetailPage /></RequireSuperAdmin>}
+        />
 
-        {/* User management */}
+        {/* Super Admins management */}
+        <Route
+          path="/super-admin/super-admins"
+          element={<RequireSuperAdmin><SuperAdminsPage /></RequireSuperAdmin>}
+        />
+
+        {/* Legacy user routes -> Super Admins */}
         <Route
           path="/super-admin/users"
-          element={<RequireSuperAdmin><UsersPage /></RequireSuperAdmin>}
+          element={<RequireSuperAdmin><SuperAdminsPage /></RequireSuperAdmin>}
         />
         <Route
           path="/super-admin/users/admins"
-          element={<RequireSuperAdmin><UsersPage filter="ADMIN" /></RequireSuperAdmin>}
+          element={<Navigate to="/super-admin/websites" replace />}
         />
         <Route
           path="/super-admin/users/analysts"
-          element={<RequireSuperAdmin><UsersPage filter="ANALYST" /></RequireSuperAdmin>}
+          element={<Navigate to="/super-admin/websites" replace />}
         />
         <Route
           path="/super-admin/users/new"
@@ -139,7 +321,7 @@ export default function App() {
         />
 
         {/* Legacy /super-admin/settings redirect → platform-settings */}
-        <Route path="/super-admin/settings" element={<Navigate to="/super-admin/platform-settings" replace />} />
+        <Route path="/super-admin/settings" element={<Navigate to="/super-admin" replace />} />
 
         {/* ── Audit ───────────────────────────────────────────── */}
         <Route

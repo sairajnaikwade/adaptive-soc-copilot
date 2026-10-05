@@ -3,26 +3,25 @@
  *
  * Route: /super-admin/websites
  *
- * Full Website Registration and Integration Credential Management for Super Admin.
+ * Protected Applications & Integration Credential Management for Super Admin.
  * Features:
- * - Summary metric cards (Total, Connected, Pending, Disconnected)
+ * - Summary metric cards (Total, Connected, Pending, Disconnected/Revoked)
  * - Search and multi-filter toolbar
- * - Table with all required columns and popover actions
- * - Register Website Modal with real client selection & validation
+ * - Table with Website ID, Website Name, Client, Type, Environment, Integration Status, Last Event, Status, Actions
+ * - ACTIVE / DISABLED Lifecycle Management with confirmation modals (No permanent delete in normal UI)
+ * - Redesigned 2-Column Register Protected Website Modal with Client selection validation
  * - Credential Success Modal (Shown ONCE with Copy API Key, Copy Secret Key, Copy Integration Details)
  * - Integration Details Modal/Drawer with masked secrets and configurable ingestion endpoint
  * - Regenerate Credentials confirmation & 1-time display
  * - Revoke Credentials confirmation
- * - Enable / Disable / Edit / Delete workflows
  */
 
-import React, { useEffect, useState, useRef } from 'react';
+import React, { useEffect, useState, useRef, useMemo } from 'react';
 import { useSearchParams, Link } from 'react-router-dom';
 import {
   Globe,
   PlusCircle,
   Search,
-  Filter,
   CheckCircle2,
   Clock,
   AlertTriangle,
@@ -32,21 +31,16 @@ import {
   Copy,
   Check,
   Key,
-  Shield,
   ShieldAlert,
   RefreshCw,
-  Trash2,
   Edit3,
-  Eye,
   Building2,
-  Layers,
-  Sparkles,
   Lock,
   Radio,
-  Server,
   X,
   AlertOctagon,
-  ChevronRight,
+  Power,
+  ShieldCheck,
 } from 'lucide-react';
 import SuperAdminLayout from '../../components/superadmin/SuperAdminLayout';
 import {
@@ -54,7 +48,6 @@ import {
   fetchClients,
   registerWebsite,
   updateWebsite,
-  deleteWebsite,
   regenerateCredentials,
   revokeCredentials,
   enableWebsite,
@@ -75,7 +68,7 @@ const WEBSITE_TYPES = [
 
 const ENVIRONMENTS = ['Production', 'Staging', 'Development'];
 
-const DEFAULT_INGESTION_ENDPOINT = 'https://abc.trycloudflare.com/api/ingestion/events';
+const DEFAULT_INGESTION_ENDPOINT = '/api/ingestion/events';
 
 /* ─────────────────────────────────────────────────────────
    HELPER FORMATTERS
@@ -121,7 +114,8 @@ export default function WebsitesPage() {
 
   // Filters & Search
   const [searchTerm, setSearchTerm] = useState('');
-  const [filterStatus, setFilterStatus] = useState('ALL');
+  const [filterWebsiteStatus, setFilterWebsiteStatus] = useState('ALL'); // ALL, ACTIVE, DISABLED
+  const [filterIntegrationStatus, setFilterIntegrationStatus] = useState('ALL'); // ALL, CONNECTED, PENDING, DISCONNECTED, REVOKED
   const [filterClient, setFilterClient] = useState('ALL');
   const [filterEnv, setFilterEnv] = useState('ALL');
 
@@ -132,7 +126,13 @@ export default function WebsitesPage() {
   const [showCredentialSuccessModal, setShowCredentialSuccessModal] = useState(false);
   const [showRegenConfirmModal, setShowRegenConfirmModal] = useState(false);
   const [showRevokeConfirmModal, setShowRevokeConfirmModal] = useState(false);
-  const [showDeleteConfirmModal, setShowDeleteConfirmModal] = useState(false);
+
+  // Lifecycle Toggle Confirmation Modal (Enable / Disable)
+  const [statusConfirmModal, setStatusConfirmModal] = useState({
+    isOpen: false,
+    website: null,
+    targetStatus: 'DISABLED', // 'ACTIVE' or 'DISABLED'
+  });
 
   // Active item tracking
   const [selectedWebsite, setSelectedWebsite] = useState(null);
@@ -142,7 +142,7 @@ export default function WebsitesPage() {
   // Credentials for 1-time success screen
   const [generatedCredentials, setGeneratedCredentials] = useState(null);
 
-  // Form states
+  // Form states for Register
   const [formData, setFormData] = useState({
     client_id: '',
     name: '',
@@ -159,9 +159,17 @@ export default function WebsitesPage() {
 
   const menuRef = useRef(null);
 
-  // Auto trigger register modal if ?action=register in URL
+  // Auto trigger register modal if ?action=register or ?register=true in URL
   useEffect(() => {
-    if (searchParams.get('action') === 'register' || searchParams.get('new') === 'true') {
+    if (
+      searchParams.get('action') === 'register' ||
+      searchParams.get('register') === 'true' ||
+      searchParams.get('new') === 'true'
+    ) {
+      const targetClient = searchParams.get('client');
+      if (targetClient) {
+        setFormData((prev) => ({ ...prev, client_id: targetClient }));
+      }
       setShowRegisterModal(true);
     }
   }, [searchParams]);
@@ -227,6 +235,11 @@ export default function WebsitesPage() {
     loadData();
   }, []);
 
+  // Active clients for registration dropdown
+  const activeClients = useMemo(() => {
+    return clients.filter((c) => c.is_active || c.status === 'ACTIVE');
+  }, [clients]);
+
   function showToastMessage(msg, type = 'success') {
     setToast({ message: msg, type });
   }
@@ -240,26 +253,30 @@ export default function WebsitesPage() {
   }
 
   /* ─────────────────────────────────────────────────────────
-     FORM VALIDATION & SUBMIT: REGISTER
+     REGISTER FORM VALIDATION & SUBMISSION
      ───────────────────────────────────────────────────────── */
   function validateForm() {
-    const errs = {};
-    if (!formData.client_id) errs.client_id = 'Please select a client organization.';
-    if (!formData.name || !formData.name.trim()) errs.name = 'Website Name is required.';
-    if (!formData.website_url || !formData.website_url.trim()) {
-      errs.website_url = 'Website URL is required.';
+    const errors = {};
+    if (!formData.client_id) {
+      errors.client_id = 'Please select a Client Organization.';
+    }
+    if (!formData.name.trim()) {
+      errors.name = 'Website Name is required.';
+    }
+    if (!formData.website_url.trim()) {
+      errors.website_url = 'Website URL is required.';
     } else {
       try {
         const u = new URL(formData.website_url.trim());
         if (u.protocol !== 'http:' && u.protocol !== 'https:') {
-          errs.website_url = 'URL must start with http:// or https://';
+          errors.website_url = 'URL must begin with http:// or https://';
         }
       } catch {
-        errs.website_url = 'Please enter a valid URL (e.g. https://college.example.com).';
+        errors.website_url = 'Please enter a valid URL (e.g. https://college.example.com)';
       }
     }
-    setFormErrors(errs);
-    return Object.keys(errs).length === 0;
+    setFormErrors(errors);
+    return Object.keys(errors).length === 0;
   }
 
   async function handleRegisterSubmit(e) {
@@ -267,8 +284,6 @@ export default function WebsitesPage() {
     if (!validateForm()) return;
 
     setActionLoading(true);
-    setFormErrors({});
-
     try {
       const payload = {
         client_id: formData.client_id,
@@ -279,82 +294,118 @@ export default function WebsitesPage() {
         environment: formData.environment,
       };
 
-      const res = await registerWebsite(payload);
-
-      if (res.ok && res.data.success) {
+      const { ok, data } = await registerWebsite(payload);
+      if (ok && data.success) {
         setShowRegisterModal(false);
+        setGeneratedCredentials({
+          website: data.website,
+          credentials: data.credentials,
+          ingestion_endpoint: data.ingestion_endpoint || ingestionEndpoint,
+          isRegen: false,
+        });
+        setShowCredentialSuccessModal(true);
+
+        // Reset form
         setFormData({
-          client_id: '',
+          client_id: activeClients[0]?.id || '',
           name: '',
           website_url: '',
           website_type: 'Web Application',
           description: '',
           environment: 'Production',
         });
-
-        // Store credentials for 1-time view
-        setGeneratedCredentials({
-          website: res.data.website,
-          credentials: res.data.credentials,
-          ingestion_endpoint: res.data.ingestion_endpoint || ingestionEndpoint,
-          isRegen: false,
-        });
-        setShowCredentialSuccessModal(true);
+        setFormErrors({});
 
         // Refresh data
         loadData();
       } else {
-        const errText = res.data?.error || res.data?.message || 'Registration failed. Please check backend configuration.';
-        setFormErrors({ submit: errText });
+        setFormErrors({ submit: data.error || 'Failed to register website.' });
       }
-    } catch (err) {
-      setFormErrors({ submit: 'Network error. Failed to connect to server.' });
+    } catch {
+      setFormErrors({ submit: 'Network error. Could not register website.' });
     } finally {
       setActionLoading(false);
     }
   }
 
   /* ─────────────────────────────────────────────────────────
-     EDIT WEBSITE
+     EDIT FORM SUBMISSION
      ───────────────────────────────────────────────────────── */
-  function openEditModal(w) {
-    setSelectedWebsite(w);
-    setFormData({
-      client_id: w.client_id,
-      name: w.name,
-      website_url: w.website_url,
-      website_type: w.website_type || 'Web Application',
-      description: w.description || '',
-      environment: w.environment || 'Production',
-    });
-    setFormErrors({});
-    setShowEditModal(true);
-    setActiveMenuId(null);
-  }
-
   async function handleEditSubmit(e) {
     e.preventDefault();
-    if (!validateForm()) return;
+    if (!selectedWebsite) return;
 
     setActionLoading(true);
     try {
-      const res = await updateWebsite(selectedWebsite.id, {
+      const payload = {
         name: formData.name.trim(),
         website_url: formData.website_url.trim(),
         website_type: formData.website_type,
         description: formData.description.trim(),
         environment: formData.environment,
-      });
+      };
 
-      if (res.ok && res.data.success) {
-        setShowEditModal(false);
+      const { ok, data } = await updateWebsite(selectedWebsite.id, payload);
+      if (ok && data.success) {
         showToastMessage('Website updated successfully.');
+        setShowEditModal(false);
         loadData();
       } else {
-        setFormErrors({ submit: res.data?.error || 'Update failed.' });
+        setFormErrors({ submit: data.error || 'Failed to update website.' });
       }
     } catch {
-      setFormErrors({ submit: 'Network error. Failed to update website.' });
+      setFormErrors({ submit: 'Network error updating website.' });
+    } finally {
+      setActionLoading(false);
+    }
+  }
+
+  /* ─────────────────────────────────────────────────────────
+     ENABLE / DISABLE LIFECYCLE HANDLERS (No deletion)
+     ───────────────────────────────────────────────────────── */
+  function openStatusConfirmModal(w) {
+    const targetStatus = w.status === 'ACTIVE' ? 'DISABLED' : 'ACTIVE';
+    setStatusConfirmModal({
+      isOpen: true,
+      website: w,
+      targetStatus,
+    });
+    setActiveMenuId(null);
+  }
+
+  function closeStatusConfirmModal() {
+    setStatusConfirmModal({
+      isOpen: false,
+      website: null,
+      targetStatus: 'DISABLED',
+    });
+  }
+
+  async function handleConfirmStatusChange() {
+    if (!statusConfirmModal.website) return;
+    const { website: w, targetStatus } = statusConfirmModal;
+
+    setActionLoading(true);
+    try {
+      const actionFn = targetStatus === 'ACTIVE' ? enableWebsite : disableWebsite;
+      const { ok, data } = await actionFn(w.id);
+
+      if (ok && data.success) {
+        showToastMessage(
+          targetStatus === 'ACTIVE'
+            ? `Website ${w.website_id} has been enabled.`
+            : `Website ${w.website_id} has been disabled.`
+        );
+        // Update local state
+        setWebsites((prev) =>
+          prev.map((item) => (item.id === w.id ? { ...item, status: targetStatus } : item))
+        );
+        closeStatusConfirmModal();
+      } else {
+        showToastMessage(data?.error || `Failed to update status for ${w.website_id}.`, 'error');
+      }
+    } catch {
+      showToastMessage('Network error updating website status.', 'error');
     } finally {
       setActionLoading(false);
     }
@@ -372,29 +423,23 @@ export default function WebsitesPage() {
   async function handleConfirmRegenerate() {
     if (!selectedWebsite) return;
     setActionLoading(true);
-
     try {
-      const res = await regenerateCredentials(selectedWebsite.id);
-
-      if (res.ok && res.data.success) {
+      const { ok, data } = await regenerateCredentials(selectedWebsite.id);
+      if (ok && data.success) {
         setShowRegenConfirmModal(false);
         setGeneratedCredentials({
-          website: {
-            name: selectedWebsite.name,
-            website_id: selectedWebsite.website_id,
-            website_url: selectedWebsite.website_url,
-          },
-          credentials: res.data.credentials,
-          ingestion_endpoint: res.data.ingestion_endpoint || ingestionEndpoint,
+          website: selectedWebsite,
+          credentials: data.credentials,
+          ingestion_endpoint: data.ingestion_endpoint || ingestionEndpoint,
           isRegen: true,
         });
         setShowCredentialSuccessModal(true);
         loadData();
       } else {
-        showToastMessage(res.data?.error || 'Failed to regenerate credentials.', 'error');
+        showToastMessage(data.error || 'Failed to regenerate credentials.', 'error');
       }
     } catch {
-      showToastMessage('Network error. Failed to regenerate credentials.', 'error');
+      showToastMessage('Network error regenerating credentials.', 'error');
     } finally {
       setActionLoading(false);
     }
@@ -412,83 +457,37 @@ export default function WebsitesPage() {
   async function handleConfirmRevoke() {
     if (!selectedWebsite) return;
     setActionLoading(true);
-
     try {
-      const res = await revokeCredentials(selectedWebsite.id);
-
-      if (res.ok && res.data.success) {
-        setShowRevokeConfirmModal(false);
+      const { ok, data } = await revokeCredentials(selectedWebsite.id);
+      if (ok && data.success) {
         showToastMessage(`Credentials revoked for ${selectedWebsite.website_id}.`, 'warn');
+        setShowRevokeConfirmModal(false);
         loadData();
       } else {
-        showToastMessage(res.data?.error || 'Failed to revoke credentials.', 'error');
+        showToastMessage(data.error || 'Failed to revoke credentials.', 'error');
       }
     } catch {
-      showToastMessage('Network error. Failed to revoke credentials.', 'error');
+      showToastMessage('Network error revoking credentials.', 'error');
     } finally {
       setActionLoading(false);
     }
   }
 
-  /* ─────────────────────────────────────────────────────────
-     ENABLE / DISABLE
-     ───────────────────────────────────────────────────────── */
-  async function handleToggleStatus(w) {
-    setActionLoading(true);
-    setActiveMenuId(null);
-    try {
-      const isCurrentlyActive = w.status === 'ACTIVE';
-      const fn = isCurrentlyActive ? disableWebsite : enableWebsite;
-      const res = await fn(w.id);
-
-      if (res.ok && res.data.success) {
-        showToastMessage(
-          `Website ${w.website_id} ${isCurrentlyActive ? 'disabled' : 'enabled'}.`
-        );
-        loadData();
-      } else {
-        showToastMessage(res.data?.error || 'Status update failed.', 'error');
-      }
-    } catch {
-      showToastMessage('Network error updating status.', 'error');
-    } finally {
-      setActionLoading(false);
-    }
-  }
-
-  /* ─────────────────────────────────────────────────────────
-     DELETE WEBSITE
-     ───────────────────────────────────────────────────────── */
-  function openDeleteModal(w) {
+  function openEditModal(w) {
     setSelectedWebsite(w);
-    setShowDeleteConfirmModal(true);
+    setFormData({
+      client_id: w.client_id,
+      name: w.name,
+      website_url: w.website_url,
+      website_type: w.website_type,
+      description: w.description || '',
+      environment: w.environment,
+    });
+    setFormErrors({});
+    setShowEditModal(true);
     setActiveMenuId(null);
   }
 
-  async function handleConfirmDelete() {
-    if (!selectedWebsite) return;
-    setActionLoading(true);
-
-    try {
-      const res = await deleteWebsite(selectedWebsite.id);
-
-      if (res.ok && res.data.success) {
-        setShowDeleteConfirmModal(false);
-        showToastMessage(`Website ${selectedWebsite.website_id} deleted.`);
-        loadData();
-      } else {
-        showToastMessage(res.data?.error || 'Failed to delete website.', 'error');
-      }
-    } catch {
-      showToastMessage('Network error deleting website.', 'error');
-    } finally {
-      setActionLoading(false);
-    }
-  }
-
-  /* ─────────────────────────────────────────────────────────
-     INTEGRATION DRAWER / MODAL
-     ───────────────────────────────────────────────────────── */
   function openIntegrationModal(w) {
     setSelectedWebsite(w);
     setShowIntegrationModal(true);
@@ -525,31 +524,34 @@ Never expose the API key or secret key in frontend/client-side code.`;
   /* ─────────────────────────────────────────────────────────
      FILTERED WEBSITES LIST
      ───────────────────────────────────────────────────────── */
-  const filteredWebsites = websites.filter((w) => {
-    // Search
-    if (searchTerm.trim()) {
-      const q = searchTerm.toLowerCase();
-      const matchName = w.name?.toLowerCase().includes(q);
-      const matchId = w.website_id?.toLowerCase().includes(q);
-      const matchUrl = w.website_url?.toLowerCase().includes(q);
-      const matchClient = w.client_name?.toLowerCase().includes(q);
-      if (!matchName && !matchId && !matchUrl && !matchClient) return false;
-    }
-    // Filter status
-    if (filterStatus !== 'ALL') {
-      if (filterStatus === 'ACTIVE' && w.status !== 'ACTIVE') return false;
-      if (filterStatus === 'DISABLED' && w.status !== 'DISABLED') return false;
-      if (['CONNECTED', 'PENDING', 'DISCONNECTED', 'REVOKED'].includes(filterStatus)) {
-        if (w.integration_status !== filterStatus) return false;
+  const filteredWebsites = useMemo(() => {
+    return websites.filter((w) => {
+      // Search filter
+      if (searchTerm.trim()) {
+        const q = searchTerm.toLowerCase();
+        const matchName = w.name?.toLowerCase().includes(q);
+        const matchId = w.website_id?.toLowerCase().includes(q);
+        const matchUrl = w.website_url?.toLowerCase().includes(q);
+        const matchClient = w.client_name?.toLowerCase().includes(q);
+        if (!matchName && !matchId && !matchUrl && !matchClient) return false;
       }
-    }
-    // Filter client
-    if (filterClient !== 'ALL' && w.client_id !== filterClient) return false;
-    // Filter environment
-    if (filterEnv !== 'ALL' && w.environment !== filterEnv) return false;
+      // Website Status filter (ACTIVE / DISABLED)
+      if (filterWebsiteStatus !== 'ALL') {
+        if (filterWebsiteStatus === 'ACTIVE' && w.status !== 'ACTIVE') return false;
+        if (filterWebsiteStatus === 'DISABLED' && w.status !== 'DISABLED') return false;
+      }
+      // Integration Status filter
+      if (filterIntegrationStatus !== 'ALL') {
+        if (w.integration_status !== filterIntegrationStatus) return false;
+      }
+      // Client filter
+      if (filterClient !== 'ALL' && w.client_id !== filterClient) return false;
+      // Environment filter
+      if (filterEnv !== 'ALL' && w.environment !== filterEnv) return false;
 
-    return true;
-  });
+      return true;
+    });
+  }, [websites, searchTerm, filterWebsiteStatus, filterIntegrationStatus, filterClient, filterEnv]);
 
   return (
     <SuperAdminLayout pageTitle="Websites & Applications">
@@ -580,7 +582,7 @@ Never expose the API key or secret key in frontend/client-side code.`;
             className="sa-btn sa-btn-primary"
             onClick={() => {
               setFormData({
-                client_id: clients[0]?.id || '',
+                client_id: activeClients[0]?.id || '',
                 name: '',
                 website_url: '',
                 website_type: 'Web Application',
@@ -592,22 +594,17 @@ Never expose the API key or secret key in frontend/client-side code.`;
             }}
             id="btn-register-website"
           >
-            <PlusCircle size={15} strokeWidth={2.2} /> Register Website
+            <PlusCircle size={15} strokeWidth={2.2} />
+            <span>Register Website</span>
           </button>
         </div>
 
         {/* ── Summary Metric Cards ── */}
         <div className="sa-kpi-grid" style={{ gridTemplateColumns: 'repeat(4, 1fr)' }}>
           {/* Card 1: Total Websites */}
-          <div
-            className="sa-kpi-card"
-            style={{ '--kpi-accent': '#16B8FF', '--kpi-accent-border': '#16B8FF55' }}
-          >
+          <div className="sa-kpi-card" style={{ '--kpi-accent': '#16B8FF', '--kpi-accent-border': '#16B8FF55' }}>
             <div className="sa-kpi-header">
-              <div
-                className="sa-kpi-icon"
-                style={{ background: '#16B8FF18', border: '1px solid #16B8FF35', color: '#16B8FF' }}
-              >
+              <div className="sa-kpi-icon" style={{ background: '#16B8FF18', border: '1px solid #16B8FF35', color: '#16B8FF' }}>
                 <Globe size={16} strokeWidth={2.2} />
               </div>
               <span className="sa-kpi-label">Total Websites</span>
@@ -615,21 +612,15 @@ Never expose the API key or secret key in frontend/client-side code.`;
             <div className="sa-kpi-body">
               <div>
                 <div className="sa-kpi-value">{summary.total || websites.length}</div>
-                <div className="sa-kpi-sub sa-kpi-change-pos">Registered endpoints</div>
+                <div className="sa-kpi-sub">Registered endpoints</div>
               </div>
             </div>
           </div>
 
           {/* Card 2: Connected */}
-          <div
-            className="sa-kpi-card"
-            style={{ '--kpi-accent': '#00E676', '--kpi-accent-border': '#00E67655' }}
-          >
+          <div className="sa-kpi-card" style={{ '--kpi-accent': '#00E676', '--kpi-accent-border': '#00E67655' }}>
             <div className="sa-kpi-header">
-              <div
-                className="sa-kpi-icon"
-                style={{ background: '#00E67618', border: '1px solid #00E67635', color: '#00E676' }}
-              >
+              <div className="sa-kpi-icon" style={{ background: '#00E67618', border: '1px solid #00E67635', color: '#00E676' }}>
                 <CheckCircle2 size={16} strokeWidth={2.2} />
               </div>
               <span className="sa-kpi-label">Connected</span>
@@ -639,21 +630,15 @@ Never expose the API key or secret key in frontend/client-side code.`;
                 <div className="sa-kpi-value" style={{ color: '#00E676' }}>
                   {summary.connected}
                 </div>
-                <div className="sa-kpi-sub sa-kpi-change-pos">Actively sending events</div>
+                <div className="sa-kpi-sub">Actively sending events</div>
               </div>
             </div>
           </div>
 
           {/* Card 3: Pending */}
-          <div
-            className="sa-kpi-card"
-            style={{ '--kpi-accent': '#FFB020', '--kpi-accent-border': '#FFB02055' }}
-          >
+          <div className="sa-kpi-card" style={{ '--kpi-accent': '#FFB020', '--kpi-accent-border': '#FFB02055' }}>
             <div className="sa-kpi-header">
-              <div
-                className="sa-kpi-icon"
-                style={{ background: '#FFB02018', border: '1px solid #FFB02035', color: '#FFB020' }}
-              >
+              <div className="sa-kpi-icon" style={{ background: '#FFB02018', border: '1px solid #FFB02035', color: '#FFB020' }}>
                 <Clock size={16} strokeWidth={2.2} />
               </div>
               <span className="sa-kpi-label">Pending</span>
@@ -663,21 +648,15 @@ Never expose the API key or secret key in frontend/client-side code.`;
                 <div className="sa-kpi-value" style={{ color: '#FFB020' }}>
                   {summary.pending}
                 </div>
-                <div className="sa-kpi-sub sa-kpi-change-warn">Awaiting first event</div>
+                <div className="sa-kpi-sub">Awaiting first event</div>
               </div>
             </div>
           </div>
 
           {/* Card 4: Disconnected / Revoked */}
-          <div
-            className="sa-kpi-card"
-            style={{ '--kpi-accent': '#FF3D4F', '--kpi-accent-border': '#FF3D4F55' }}
-          >
+          <div className="sa-kpi-card" style={{ '--kpi-accent': '#FF3D4F', '--kpi-accent-border': '#FF3D4F55' }}>
             <div className="sa-kpi-header">
-              <div
-                className="sa-kpi-icon"
-                style={{ background: '#FF3D4F18', border: '1px solid #FF3D4F35', color: '#FF3D4F' }}
-              >
+              <div className="sa-kpi-icon" style={{ background: '#FF3D4F18', border: '1px solid #FF3D4F35', color: '#FF3D4F' }}>
                 <XCircle size={16} strokeWidth={2.2} />
               </div>
               <span className="sa-kpi-label">Disconnected</span>
@@ -687,7 +666,7 @@ Never expose the API key or secret key in frontend/client-side code.`;
                 <div className="sa-kpi-value" style={{ color: '#FF3D4F' }}>
                   {summary.disconnected}
                 </div>
-                <div className="sa-kpi-sub sa-kpi-change-warn">Offline or Revoked</div>
+                <div className="sa-kpi-sub">Offline or Revoked</div>
               </div>
             </div>
           </div>
@@ -697,7 +676,7 @@ Never expose the API key or secret key in frontend/client-side code.`;
         <div className="sa-card" style={{ padding: '14px 18px', marginBottom: 18 }}>
           <div className="sa-filter-row" style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
             {/* Search Input */}
-            <div style={{ position: 'relative', flex: '1 1 240px', minWidth: 200 }}>
+            <div style={{ position: 'relative', flex: '1 1 220px', minWidth: 180 }}>
               <Search
                 size={14}
                 style={{
@@ -714,35 +693,49 @@ Never expose the API key or secret key in frontend/client-side code.`;
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
                 className="sa-input"
-                style={{ paddingLeft: 36, width: '100%' }}
+                style={{ paddingLeft: 36, width: '100%', height: 38, fontSize: '0.85rem' }}
               />
             </div>
 
-            {/* Status Filter */}
-            <div style={{ width: 170 }}>
+            {/* Website Status Filter (ACTIVE / DISABLED) */}
+            <div style={{ width: 155 }}>
               <select
-                value={filterStatus}
-                onChange={(e) => setFilterStatus(e.target.value)}
+                value={filterWebsiteStatus}
+                onChange={(e) => setFilterWebsiteStatus(e.target.value)}
                 className="sa-input sa-select sa-filter-select"
-                style={{ width: '100%' }}
-                aria-label="Filter by status"
+                style={{ width: '100%', height: 38, fontSize: '0.85rem' }}
+                aria-label="Filter by website status"
               >
-                <option value="ALL">All Statuses</option>
-                <option value="CONNECTED">Connected</option>
-                <option value="PENDING">Pending</option>
-                <option value="REVOKED">Revoked</option>
+                <option value="ALL">All Lifecycle</option>
                 <option value="ACTIVE">Active Websites</option>
                 <option value="DISABLED">Disabled Websites</option>
               </select>
             </div>
 
+            {/* Integration Status Filter */}
+            <div style={{ width: 165 }}>
+              <select
+                value={filterIntegrationStatus}
+                onChange={(e) => setFilterIntegrationStatus(e.target.value)}
+                className="sa-input sa-select sa-filter-select"
+                style={{ width: '100%', height: 38, fontSize: '0.85rem' }}
+                aria-label="Filter by integration status"
+              >
+                <option value="ALL">All Integrations</option>
+                <option value="CONNECTED">Connected</option>
+                <option value="PENDING">Pending</option>
+                <option value="DISCONNECTED">Disconnected</option>
+                <option value="REVOKED">Revoked</option>
+              </select>
+            </div>
+
             {/* Client Filter */}
-            <div style={{ width: 180 }}>
+            <div style={{ width: 165 }}>
               <select
                 value={filterClient}
                 onChange={(e) => setFilterClient(e.target.value)}
                 className="sa-input sa-select sa-filter-select"
-                style={{ width: '100%' }}
+                style={{ width: '100%', height: 38, fontSize: '0.85rem' }}
                 aria-label="Filter by client"
               >
                 <option value="ALL">All Clients</option>
@@ -755,12 +748,12 @@ Never expose the API key or secret key in frontend/client-side code.`;
             </div>
 
             {/* Environment Filter */}
-            <div style={{ width: 150 }}>
+            <div style={{ width: 145 }}>
               <select
                 value={filterEnv}
                 onChange={(e) => setFilterEnv(e.target.value)}
                 className="sa-input sa-select sa-filter-select"
-                style={{ width: '100%' }}
+                style={{ width: '100%', height: 38, fontSize: '0.85rem' }}
                 aria-label="Filter by environment"
               >
                 <option value="ALL">All Envs</option>
@@ -771,16 +764,17 @@ Never expose the API key or secret key in frontend/client-side code.`;
             </div>
 
             {/* Reset Button */}
-            {(searchTerm || filterStatus !== 'ALL' || filterClient !== 'ALL' || filterEnv !== 'ALL') && (
+            {(searchTerm || filterWebsiteStatus !== 'ALL' || filterIntegrationStatus !== 'ALL' || filterClient !== 'ALL' || filterEnv !== 'ALL') && (
               <button
                 className="sa-btn sa-btn-ghost"
                 onClick={() => {
                   setSearchTerm('');
-                  setFilterStatus('ALL');
+                  setFilterWebsiteStatus('ALL');
+                  setFilterIntegrationStatus('ALL');
                   setFilterClient('ALL');
                   setFilterEnv('ALL');
                 }}
-                style={{ fontSize: 12, padding: '6px 12px' }}
+                style={{ fontSize: 12, padding: '6px 12px', height: 38 }}
               >
                 Reset
               </button>
@@ -817,9 +811,9 @@ Never expose the API key or secret key in frontend/client-side code.`;
           )}
 
           {!loading && !error && filteredWebsites.length === 0 && (
-            <div className="sa-empty-state" style={{ padding: '48px 24px' }}>
-              <Globe size={36} strokeWidth={1.2} className="sa-empty-icon" style={{ color: 'var(--sa-green)', opacity: 0.6 }} />
-              <h3 style={{ fontSize: 16, fontWeight: 700, margin: '12px 0 6px' }}>No Websites Found</h3>
+            <div className="sa-empty-state" style={{ padding: '48px 24px', textAlign: 'center' }}>
+              <Globe size={36} strokeWidth={1.2} className="sa-empty-icon" style={{ color: 'var(--sa-green)', opacity: 0.6, margin: '0 auto 12px' }} />
+              <h3 style={{ fontSize: 16, fontWeight: 700, margin: '0 0 6px' }}>No Websites Found</h3>
               <p style={{ color: 'var(--sa-text-muted)', fontSize: 13, maxWidth: 360, margin: '0 auto 16px' }}>
                 {websites.length === 0
                   ? 'No protected applications registered yet. Register your first website to generate API integration credentials.'
@@ -841,15 +835,15 @@ Never expose the API key or secret key in frontend/client-side code.`;
               <table className="sa-table">
                 <thead>
                   <tr>
-                    <th style={{ width: 100 }}>Status</th>
-                    <th style={{ width: 110 }}>Website ID</th>
+                    <th style={{ width: 100 }}>Website ID</th>
                     <th>Website Name</th>
                     <th>Client</th>
-                    <th>Website URL</th>
-                    <th>Integration</th>
+                    <th>Type</th>
+                    <th>Environment</th>
+                    <th>Integration Status</th>
                     <th>Last Event</th>
-                    <th>Created</th>
-                    <th style={{ textAlign: 'right', width: 80 }}>Actions</th>
+                    <th style={{ width: 110 }}>Status</th>
+                    <th style={{ textAlign: 'right', width: 160 }}>Actions</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -861,7 +855,73 @@ Never expose the API key or secret key in frontend/client-side code.`;
 
                     return (
                       <tr key={w.id}>
-                        {/* Status (Active / Disabled) */}
+                        {/* Website ID */}
+                        <td>
+                          <span className="sa-mono" style={{ fontSize: 12, fontWeight: 700, color: '#16B8FF' }}>
+                            {w.website_id}
+                          </span>
+                        </td>
+
+                        {/* Website Name */}
+                        <td>
+                          <div className="sa-table-primary" style={{ fontWeight: 600 }}>
+                            {w.name}
+                          </div>
+                          <div style={{ fontSize: '0.72rem', color: 'var(--sa-text-muted)', fontFamily: 'var(--sa-font-mono)', marginTop: 2 }}>
+                            {w.website_url}
+                          </div>
+                        </td>
+
+                        {/* Client */}
+                        <td>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                            <Building2 size={13} style={{ color: 'var(--sa-blue)', opacity: 0.8 }} />
+                            <span style={{ fontSize: 12.5, fontWeight: 500 }}>{w.client_name}</span>
+                          </div>
+                        </td>
+
+                        {/* Type */}
+                        <td>
+                          <span className="sa-badge gray" style={{ fontSize: '0.72rem', padding: '2px 6px' }}>
+                            {w.website_type || 'Web Application'}
+                          </span>
+                        </td>
+
+                        {/* Environment */}
+                        <td>
+                          <span style={{ fontSize: 12, color: 'var(--sa-text-sub)' }}>
+                            {w.environment}
+                          </span>
+                        </td>
+
+                        {/* Integration Status Badge */}
+                        <td>
+                          {isConnected && (
+                            <span className="sa-badge green" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                              <CheckCircle2 size={11} /> CONNECTED
+                            </span>
+                          )}
+                          {isPending && (
+                            <span className="sa-badge amber" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                              <Clock size={11} /> PENDING
+                            </span>
+                          )}
+                          {isRevoked && (
+                            <span className="sa-badge red" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                              <ShieldAlert size={11} /> REVOKED
+                            </span>
+                          )}
+                          {!isConnected && !isPending && !isRevoked && (
+                            <span className="sa-badge gray">DISCONNECTED</span>
+                          )}
+                        </td>
+
+                        {/* Last Event */}
+                        <td style={{ fontSize: 12, color: w.last_event_at ? '#F4FFF8' : 'var(--sa-text-muted)' }}>
+                          {formatRelativeTime(w.last_event_at)}
+                        </td>
+
+                        {/* Website Lifecycle Status Badge (ACTIVE / DISABLED) */}
                         <td>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                             <span
@@ -874,112 +934,71 @@ Never expose the API key or secret key in frontend/client-side code.`;
                                 display: 'inline-block',
                               }}
                             />
-                            <span style={{ fontSize: 12, fontWeight: 600, color: isActive ? '#F4FFF8' : 'var(--sa-text-muted)' }}>
-                              {isActive ? 'Active' : 'Disabled'}
+                            <span
+                              className={`sa-badge ${isActive ? 'green' : 'gray'}`}
+                              style={{ fontSize: '0.74rem', padding: '2px 8px', letterSpacing: '0.04em' }}
+                            >
+                              {isActive ? 'ACTIVE' : 'DISABLED'}
                             </span>
                           </div>
                         </td>
 
-                        {/* Website ID */}
-                        <td>
-                          <span className="sa-mono" style={{ fontSize: 12, fontWeight: 700, color: 'var(--sa-green)' }}>
-                            {w.website_id}
-                          </span>
-                        </td>
-
-                        {/* Website Name */}
-                        <td>
-                          <div className="sa-table-primary" style={{ fontWeight: 600 }}>
-                            {w.name}
-                          </div>
-                          <div className="sa-table-secondary" style={{ fontSize: 11, display: 'flex', alignItems: 'center', gap: 6, marginTop: 2 }}>
-                            <span className="sa-badge gray" style={{ fontSize: 10, padding: '1px 5px' }}>
-                              {w.website_type || 'Web Application'}
-                            </span>
-                            <span style={{ opacity: 0.6 }}>•</span>
-                            <span style={{ opacity: 0.7 }}>{w.environment}</span>
-                          </div>
-                        </td>
-
-                        {/* Client */}
-                        <td>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                            <Building2 size={13} style={{ color: 'var(--sa-blue)', opacity: 0.8 }} />
-                            <span style={{ fontSize: 12.5, fontWeight: 500 }}>{w.client_name}</span>
-                          </div>
-                        </td>
-
-                        {/* Website URL */}
-                        <td>
-                          <a
-                            href={w.website_url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="sa-table-secondary sa-mono"
-                            style={{
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: 4,
-                              textDecoration: 'none',
-                              color: 'var(--sa-text-sub)',
-                              fontSize: 11.5,
-                              maxWidth: 200,
-                              overflow: 'hidden',
-                              textOverflow: 'ellipsis',
-                              whiteSpace: 'nowrap',
-                            }}
-                            title={w.website_url}
-                          >
-                            <span>{w.website_url}</span>
-                            <ExternalLink size={11} style={{ opacity: 0.6, flexShrink: 0 }} />
-                          </a>
-                        </td>
-
-                        {/* Integration Status Badge */}
-                        <td>
-                          {isConnected && (
-                            <span className="sa-badge green" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                              <CheckCircle2 size={11} /> Connected
-                            </span>
-                          )}
-                          {isPending && (
-                            <span className="sa-badge amber" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                              <Clock size={11} /> Pending
-                            </span>
-                          )}
-                          {isRevoked && (
-                            <span className="sa-badge red" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                              <ShieldAlert size={11} /> Revoked
-                            </span>
-                          )}
-                          {!isConnected && !isPending && !isRevoked && (
-                            <span className="sa-badge gray">Disconnected</span>
-                          )}
-                        </td>
-
-                        {/* Last Event */}
-                        <td style={{ fontSize: 12, color: w.last_event_at ? '#F4FFF8' : 'var(--sa-text-muted)' }}>
-                          {formatRelativeTime(w.last_event_at)}
-                        </td>
-
-                        {/* Created Date */}
-                        <td style={{ fontSize: 12, color: 'var(--sa-text-sub)' }}>
-                          {formatDate(w.created_at)}
-                        </td>
-
-                        {/* Actions Menu */}
+                        {/* Actions: Manage | Disable/Enable + Overflow Menu */}
                         <td style={{ textAlign: 'right', position: 'relative' }}>
-                          <button
-                            className="sa-table-icon-btn"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setActiveMenuId(activeMenuId === w.id ? null : w.id);
-                            }}
-                            aria-label="Actions menu"
-                            title="Actions"
-                          >
-                            <MoreVertical size={14} />
-                          </button>
+                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                            <Link
+                              to={`/super-admin/websites/${w.id}`}
+                              className="sa-btn sa-btn-subtle sa-btn-sm"
+                              style={{ padding: '4px 9px', fontSize: '0.74rem', textDecoration: 'none' }}
+                              title="Open Website Management Panel"
+                            >
+                              Manage
+                            </Link>
+
+                            {isActive ? (
+                              <button
+                                type="button"
+                                className="sa-btn sa-btn-ghost sa-btn-sm"
+                                style={{
+                                  padding: '4px 8px',
+                                  fontSize: '0.74rem',
+                                  color: '#FFB020',
+                                  borderColor: 'rgba(255, 176, 32, 0.3)',
+                                }}
+                                onClick={() => openStatusConfirmModal(w)}
+                                title="Disable website operational state"
+                              >
+                                Disable
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                className="sa-btn sa-btn-secondary sa-btn-sm"
+                                style={{
+                                  padding: '4px 8px',
+                                  fontSize: '0.74rem',
+                                  color: '#00E676',
+                                  borderColor: 'rgba(0, 230, 118, 0.35)',
+                                }}
+                                onClick={() => openStatusConfirmModal(w)}
+                                title="Enable website operational state"
+                              >
+                                Enable
+                              </button>
+                            )}
+
+                            <button
+                              className="sa-table-icon-btn"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setActiveMenuId(activeMenuId === w.id ? null : w.id);
+                              }}
+                              aria-label="Actions menu"
+                              title="More options"
+                            >
+                              <MoreVertical size={14} />
+                            </button>
+                          </div>
 
                           {/* Popover Action Menu */}
                           {activeMenuId === w.id && (
@@ -998,6 +1017,7 @@ Never expose the API key or secret key in frontend/client-side code.`;
                                 boxShadow: '0 10px 30px rgba(0,0,0,0.8), 0 0 15px rgba(0,230,118,0.1)',
                                 padding: '4px 0',
                                 backdropFilter: 'blur(12px)',
+                                textAlign: 'left',
                               }}
                             >
                               <button
@@ -1005,7 +1025,7 @@ Never expose the API key or secret key in frontend/client-side code.`;
                                 onClick={() => openIntegrationModal(w)}
                               >
                                 <Key size={13} style={{ color: 'var(--sa-green)' }} />
-                                <span>Integration</span>
+                                <span>Integration Details</span>
                               </button>
 
                               <button
@@ -1013,7 +1033,7 @@ Never expose the API key or secret key in frontend/client-side code.`;
                                 onClick={() => openEditModal(w)}
                               >
                                 <Edit3 size={13} style={{ color: 'var(--sa-blue)' }} />
-                                <span>Edit Website</span>
+                                <span>Edit Metadata</span>
                               </button>
 
                               <button
@@ -1031,24 +1051,6 @@ Never expose the API key or secret key in frontend/client-side code.`;
                                 <ShieldAlert size={13} style={{ color: 'var(--sa-red)' }} />
                                 <span>Revoke Credentials</span>
                               </button>
-
-                              <div style={{ height: 1, background: 'var(--sa-border-sub)', margin: '4px 0' }} />
-
-                              <button
-                                className="sa-action-menu-item"
-                                onClick={() => handleToggleStatus(w)}
-                              >
-                                <Radio size={13} style={{ color: isActive ? 'var(--sa-amber)' : 'var(--sa-green)' }} />
-                                <span>{isActive ? 'Disable Website' : 'Enable Website'}</span>
-                              </button>
-
-                              <button
-                                className="sa-action-menu-item sa-action-menu-item--danger"
-                                onClick={() => openDeleteModal(w)}
-                              >
-                                <Trash2 size={13} />
-                                <span>Delete Website</span>
-                              </button>
                             </div>
                           )}
                         </td>
@@ -1062,17 +1064,17 @@ Never expose the API key or secret key in frontend/client-side code.`;
         </div>
 
         {/* ============================================================
-            MODAL 1: REGISTER WEBSITE
+            MODAL 1: REGISTER PROTECTED WEBSITE (Redesigned 2-Column Form)
             ============================================================ */}
         {showRegisterModal && (
           <div className="sa-modal-backdrop">
-            <div className="sa-modal" style={{ maxWidth: 560 }}>
+            <div className="sa-modal" style={{ maxWidth: 680, width: '100%' }}>
               <div className="sa-modal-header">
                 <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                   <div
                     style={{
-                      width: 34,
-                      height: 34,
+                      width: 36,
+                      height: 36,
                       borderRadius: 8,
                       background: 'rgba(0,230,118,0.15)',
                       border: '1px solid rgba(0,230,118,0.3)',
@@ -1085,13 +1087,14 @@ Never expose the API key or secret key in frontend/client-side code.`;
                     <Globe size={18} />
                   </div>
                   <div>
-                    <h2 className="sa-modal-title">Register Protected Website</h2>
-                    <p className="sa-modal-sub">
-                      Generate unique Website ID and API credentials for telemetry ingestion.
+                    <h2 className="sa-modal-title">REGISTER PROTECTED WEBSITE</h2>
+                    <p className="sa-modal-sub" style={{ margin: 0 }}>
+                      Register application endpoint and generate ingestion API credentials.
                     </p>
                   </div>
                 </div>
                 <button
+                  type="button"
                   className="sa-modal-close"
                   onClick={() => setShowRegisterModal(false)}
                   aria-label="Close"
@@ -1101,111 +1104,200 @@ Never expose the API key or secret key in frontend/client-side code.`;
               </div>
 
               <form onSubmit={handleRegisterSubmit}>
-                <div className="sa-modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+                <div className="sa-modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 20, padding: '22px 26px' }}>
                   {formErrors.submit && (
-                    <div className="sa-form-alert error">
-                      <AlertTriangle size={14} />
+                    <div className="sa-form-alert error" style={{ background: 'rgba(255, 61, 79, 0.1)', border: '1px solid rgba(255, 61, 79, 0.3)', padding: '10px 14px', borderRadius: 8, color: '#ff6b7a', fontSize: '0.85rem', display: 'flex', gap: 8, alignItems: 'center' }}>
+                      <AlertTriangle size={15} />
                       <span>{formErrors.submit}</span>
                     </div>
                   )}
 
-                  {/* Client Select */}
-                  <div className="sa-form-group">
-                    <label className="sa-label">
-                      Client Organization <span style={{ color: 'var(--sa-red)' }}>*</span>
-                    </label>
-                    <select
-                      className={`sa-input sa-select ${formErrors.client_id ? 'sa-input-error' : ''}`}
-                      value={formData.client_id}
-                      onChange={(e) => setFormData({ ...formData, client_id: e.target.value })}
-                      required
+                  {/* No Active Clients Warning */}
+                  {activeClients.length === 0 ? (
+                    <div
+                      style={{
+                        padding: '24px 20px',
+                        background: 'rgba(255, 176, 32, 0.08)',
+                        border: '1px solid rgba(255, 176, 32, 0.3)',
+                        borderRadius: 10,
+                        textAlign: 'center',
+                      }}
                     >
-                      <option value="">-- Select Client Organization --</option>
-                      {clients.map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.name}
-                        </option>
-                      ))}
-                    </select>
-                    {formErrors.client_id && <span className="sa-field-error">{formErrors.client_id}</span>}
-                  </div>
-
-                  {/* Website Name */}
-                  <div className="sa-form-group">
-                    <label className="sa-label">
-                      Website Name <span style={{ color: 'var(--sa-red)' }}>*</span>
-                    </label>
-                    <input
-                      type="text"
-                      className={`sa-input ${formErrors.name ? 'sa-input-error' : ''}`}
-                      placeholder="e.g. College ERP or E-Commerce Portal"
-                      value={formData.name}
-                      onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                      required
-                    />
-                    {formErrors.name && <span className="sa-field-error">{formErrors.name}</span>}
-                  </div>
-
-                  {/* Website URL */}
-                  <div className="sa-form-group">
-                    <label className="sa-label">
-                      Website URL <span style={{ color: 'var(--sa-red)' }}>*</span>
-                    </label>
-                    <input
-                      type="url"
-                      className={`sa-input ${formErrors.website_url ? 'sa-input-error' : ''}`}
-                      placeholder="https://college.example.com"
-                      value={formData.website_url}
-                      onChange={(e) => setFormData({ ...formData, website_url: e.target.value })}
-                      required
-                    />
-                    {formErrors.website_url && <span className="sa-field-error">{formErrors.website_url}</span>}
-                  </div>
-
-                  {/* 2-col row: Type & Environment */}
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14 }}>
-                    <div className="sa-form-group">
-                      <label className="sa-label">Website Type</label>
-                      <select
-                        className="sa-input sa-select"
-                        value={formData.website_type}
-                        onChange={(e) => setFormData({ ...formData, website_type: e.target.value })}
+                      <Building2 size={32} style={{ color: '#FFB020', margin: '0 auto 10px', display: 'block' }} />
+                      <h4 style={{ fontSize: '1rem', fontWeight: 700, color: 'var(--sa-text)', margin: '0 0 6px' }}>
+                        No Active Clients Available
+                      </h4>
+                      <p style={{ fontSize: '0.85rem', color: 'var(--sa-text-muted)', margin: '0 0 18px', maxWidth: 420, marginLeft: 'auto', marginRight: 'auto' }}>
+                        No active clients available. Create an active client first before registering websites or applications.
+                      </p>
+                      <Link
+                        to="/super-admin/clients/new"
+                        className="sa-btn sa-btn-primary"
+                        onClick={() => setShowRegisterModal(false)}
+                        style={{ display: 'inline-flex' }}
                       >
-                        {WEBSITE_TYPES.map((t) => (
-                          <option key={t} value={t}>
-                            {t}
-                          </option>
-                        ))}
-                      </select>
+                        <PlusCircle size={14} />
+                        <span>Create Client</span>
+                      </Link>
                     </div>
+                  ) : (
+                    <>
+                      {/* ── SECTION: Basic Information ── */}
+                      <div>
+                        <div style={{ fontSize: '0.76rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.1em', color: 'var(--sa-green-bright)', marginBottom: 12, display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <span>Basic Information</span>
+                        </div>
 
-                    <div className="sa-form-group">
-                      <label className="sa-label">Environment</label>
-                      <select
-                        className="sa-input sa-select"
-                        value={formData.environment}
-                        onChange={(e) => setFormData({ ...formData, environment: e.target.value })}
-                      >
-                        {ENVIRONMENTS.map((env) => (
-                          <option key={env} value={env}>
-                            {env}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  </div>
+                        {/* Row 1: Website Name & Client (2 equal columns) */}
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16, marginBottom: 14 }}>
+                          <div className="sa-form-group">
+                            <label className="sa-label" style={{ display: 'block', marginBottom: 6, fontSize: '0.82rem', fontWeight: 600 }}>
+                              Website Name <span style={{ color: 'var(--sa-red)' }}>*</span>
+                            </label>
+                            <input
+                              type="text"
+                              className={`sa-input ${formErrors.name ? 'sa-input-error' : ''}`}
+                              placeholder="e.g. College ERP"
+                              value={formData.name}
+                              onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+                              style={{ width: '100%', height: 40 }}
+                              required
+                            />
+                            {formErrors.name && <span className="sa-field-error" style={{ color: '#ff6b7a', fontSize: '0.74rem', marginTop: 3 }}>{formErrors.name}</span>}
+                          </div>
 
-                  {/* Description */}
-                  <div className="sa-form-group">
-                    <label className="sa-label">Description (Optional)</label>
-                    <textarea
-                      className="sa-input sa-textarea"
-                      rows={2}
-                      placeholder="Brief description of the protected application or ERP..."
-                      value={formData.description}
-                      onChange={(e) => setFormData({ ...formData, description: e.target.value })}
-                    />
-                  </div>
+                          <div className="sa-form-group">
+                            <label className="sa-label" style={{ display: 'block', marginBottom: 6, fontSize: '0.82rem', fontWeight: 600 }}>
+                              Client <span style={{ color: 'var(--sa-red)' }}>*</span>
+                            </label>
+                            <select
+                              className={`sa-input sa-select ${formErrors.client_id ? 'sa-input-error' : ''}`}
+                              value={formData.client_id}
+                              onChange={(e) => setFormData({ ...formData, client_id: e.target.value })}
+                              style={{ width: '100%', height: 40 }}
+                              required
+                            >
+                              <option value="">Select Client ▼</option>
+                              {activeClients.map((c) => (
+                                <option key={c.id} value={c.id}>
+                                  {c.name} {c.client_code ? `(${c.client_code})` : ''}
+                                </option>
+                              ))}
+                            </select>
+                            {formErrors.client_id && <span className="sa-field-error" style={{ color: '#ff6b7a', fontSize: '0.74rem', marginTop: 3 }}>{formErrors.client_id}</span>}
+                          </div>
+                        </div>
+
+                        {/* Row 2: Website Type & Environment (2 equal columns) */}
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16, marginBottom: 14 }}>
+                          <div className="sa-form-group">
+                            <label className="sa-label" style={{ display: 'block', marginBottom: 6, fontSize: '0.82rem', fontWeight: 600 }}>
+                              Website Type
+                            </label>
+                            <select
+                              className="sa-input sa-select"
+                              value={formData.website_type}
+                              onChange={(e) => setFormData({ ...formData, website_type: e.target.value })}
+                              style={{ width: '100%', height: 40 }}
+                            >
+                              {WEBSITE_TYPES.map((t) => (
+                                <option key={t} value={t}>
+                                  {t} ▼
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <div className="sa-form-group">
+                            <label className="sa-label" style={{ display: 'block', marginBottom: 6, fontSize: '0.82rem', fontWeight: 600 }}>
+                              Environment
+                            </label>
+                            <select
+                              className="sa-input sa-select"
+                              value={formData.environment}
+                              onChange={(e) => setFormData({ ...formData, environment: e.target.value })}
+                              style={{ width: '100%', height: 40 }}
+                            >
+                              {ENVIRONMENTS.map((env) => (
+                                <option key={env} value={env}>
+                                  {env} ▼
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        </div>
+
+                        {/* Row 3: Website URL (full width) */}
+                        <div className="sa-form-group" style={{ marginBottom: 14 }}>
+                          <label className="sa-label" style={{ display: 'block', marginBottom: 6, fontSize: '0.82rem', fontWeight: 600 }}>
+                            Website URL <span style={{ color: 'var(--sa-red)' }}>*</span>
+                          </label>
+                          <input
+                            type="url"
+                            className={`sa-input ${formErrors.website_url ? 'sa-input-error' : ''}`}
+                            placeholder="https://college.example.com"
+                            value={formData.website_url}
+                            onChange={(e) => setFormData({ ...formData, website_url: e.target.value })}
+                            style={{ width: '100%', height: 40 }}
+                            required
+                          />
+                          {formErrors.website_url && <span className="sa-field-error" style={{ color: '#ff6b7a', fontSize: '0.74rem', marginTop: 3 }}>{formErrors.website_url}</span>}
+                        </div>
+
+                        {/* Row 4: Description (full width) */}
+                        <div className="sa-form-group">
+                          <label className="sa-label" style={{ display: 'block', marginBottom: 6, fontSize: '0.82rem', fontWeight: 600 }}>
+                            Description
+                          </label>
+                          <textarea
+                            className="sa-input sa-textarea"
+                            rows={2}
+                            placeholder="Brief description of the protected application or ERP scope..."
+                            value={formData.description}
+                            onChange={(e) => setFormData({ ...formData, description: e.target.value })}
+                            style={{ width: '100%' }}
+                          />
+                        </div>
+                      </div>
+
+                      {/* ── SECTION: Integration Configuration ── */}
+                      <div style={{ borderTop: '1px solid var(--sa-border-sub)', paddingTop: 16 }}>
+                        <div style={{ fontSize: '0.76rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.1em', color: 'var(--sa-blue)', marginBottom: 12 }}>
+                          Integration Configuration
+                        </div>
+
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
+                          <div className="sa-form-group">
+                            <label className="sa-label" style={{ display: 'block', marginBottom: 6, fontSize: '0.82rem', fontWeight: 600 }}>
+                              Integration Status
+                            </label>
+                            <input
+                              type="text"
+                              readOnly
+                              disabled
+                              value="Pending / automatic"
+                              className="sa-input"
+                              style={{ width: '100%', height: 40, opacity: 0.7, background: 'rgba(255,255,255,0.03)', color: 'var(--sa-text-muted)' }}
+                            />
+                          </div>
+
+                          <div className="sa-form-group">
+                            <label className="sa-label" style={{ display: 'block', marginBottom: 6, fontSize: '0.82rem', fontWeight: 600 }}>
+                              Website ID
+                            </label>
+                            <input
+                              type="text"
+                              readOnly
+                              disabled
+                              value="Generated automatically (e.g. WEB-001)"
+                              className="sa-input"
+                              style={{ width: '100%', height: 40, opacity: 0.7, background: 'rgba(255,255,255,0.03)', color: 'var(--sa-text-muted)' }}
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    </>
+                  )}
                 </div>
 
                 <div className="sa-modal-footer">
@@ -1219,7 +1311,7 @@ Never expose the API key or secret key in frontend/client-side code.`;
                   <button
                     type="submit"
                     className="sa-btn sa-btn-primary"
-                    disabled={actionLoading}
+                    disabled={actionLoading || activeClients.length === 0}
                   >
                     {actionLoading ? 'Registering…' : 'Register Website'}
                   </button>
@@ -1230,24 +1322,22 @@ Never expose the API key or secret key in frontend/client-side code.`;
         )}
 
         {/* ============================================================
-            MODAL 2: CREDENTIAL SUCCESS SCREEN (Requirement 9 & 10)
-            Shown ONLY ONCE after Registration or Regeneration!
+            MODAL 2: CREDENTIAL SUCCESS SCREEN (Shown ONCE only)
             ============================================================ */}
         {showCredentialSuccessModal && generatedCredentials && (
           <div className="sa-modal-backdrop">
             <div className="sa-modal sa-cred-modal" style={{ maxWidth: 620 }}>
-              {/* Celebration Header */}
               <div className="sa-cred-header">
                 <div className="sa-cred-badge-icon">
                   <CheckCircle2 size={24} strokeWidth={2.4} />
                 </div>
                 <div>
-                  <h2 className="sa-modal-title" style={{ color: '#00FF88', fontSize: 19 }}>
+                  <h2 className="sa-modal-title" style={{ color: '#00FF88', fontSize: 18 }}>
                     {generatedCredentials.isRegen
                       ? '✓ Credentials Regenerated Successfully'
                       : '✓ Website Registered Successfully'}
                   </h2>
-                  <p className="sa-modal-sub" style={{ fontSize: 13 }}>
+                  <p className="sa-modal-sub" style={{ fontSize: 13, margin: 0 }}>
                     Integration credentials for{' '}
                     <strong style={{ color: '#F4FFF8' }}>
                       {generatedCredentials.website?.name}
@@ -1258,7 +1348,7 @@ Never expose the API key or secret key in frontend/client-side code.`;
 
               <div className="sa-modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
                 {/* Security Warning Box */}
-                <div className="sa-security-warning-banner">
+                <div className="sa-security-warning-banner" style={{ background: 'rgba(255, 176, 32, 0.08)', border: '1px solid rgba(255, 176, 32, 0.25)', padding: '12px 14px', borderRadius: 8, display: 'flex', gap: 10 }}>
                   <ShieldAlert size={20} style={{ color: '#FFB020', flexShrink: 0, marginTop: 2 }} />
                   <div>
                     <strong style={{ color: '#FFB020', display: 'block', fontSize: 13, marginBottom: 2 }}>
@@ -1360,6 +1450,7 @@ Never expose the API key or secret key in frontend/client-side code.`;
                       readOnly
                       value={generatedCredentials.credentials?.secret_key || ''}
                       className="sa-cred-input sa-mono sa-cred-input--highlight"
+                      style={{ color: '#00FF88' }}
                     />
                     <button
                       type="button"
@@ -1378,7 +1469,6 @@ Never expose the API key or secret key in frontend/client-side code.`;
                 </div>
               </div>
 
-              {/* Modal Actions */}
               <div className="sa-modal-footer" style={{ justifyContent: 'space-between' }}>
                 <button
                   type="button"
@@ -1418,7 +1508,7 @@ Never expose the API key or secret key in frontend/client-side code.`;
         )}
 
         {/* ============================================================
-            MODAL 3: INTEGRATION DETAILS MODAL / DRAWER (Requirement 11)
+            MODAL 3: INTEGRATION DETAILS MODAL / DRAWER
             ============================================================ */}
         {showIntegrationModal && selectedWebsite && (
           <div className="sa-modal-backdrop">
@@ -1442,7 +1532,7 @@ Never expose the API key or secret key in frontend/client-side code.`;
                   </div>
                   <div>
                     <h2 className="sa-modal-title">Integration & Credentials</h2>
-                    <p className="sa-modal-sub">
+                    <p className="sa-modal-sub" style={{ margin: 0 }}>
                       Connection parameters for {selectedWebsite.name} ({selectedWebsite.website_id})
                     </p>
                   </div>
@@ -1476,7 +1566,7 @@ Never expose the API key or secret key in frontend/client-side code.`;
                   </div>
                   <div>
                     <span className="sa-stat-label">Website ID</span>
-                    <span className="sa-stat-value sa-mono" style={{ fontSize: 13, color: 'var(--sa-green)' }}>
+                    <span className="sa-stat-value sa-mono" style={{ fontSize: 13, color: '#16B8FF' }}>
                       {selectedWebsite.website_id}
                     </span>
                   </div>
@@ -1493,9 +1583,12 @@ Never expose the API key or secret key in frontend/client-side code.`;
                     </span>
                   </div>
                   <div>
-                    <span className="sa-stat-label">Website URL</span>
-                    <span className="sa-stat-value sa-mono" style={{ fontSize: 12 }}>
-                      {selectedWebsite.website_url}
+                    <span className="sa-stat-label">Website Status</span>
+                    <span
+                      className={`sa-badge ${selectedWebsite.status === 'ACTIVE' ? 'green' : 'gray'}`}
+                      style={{ marginTop: 2, display: 'inline-block' }}
+                    >
+                      {selectedWebsite.status}
                     </span>
                   </div>
                   <div>
@@ -1511,18 +1604,6 @@ Never expose the API key or secret key in frontend/client-side code.`;
                       style={{ marginTop: 2, display: 'inline-block' }}
                     >
                       {selectedWebsite.integration_status}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="sa-stat-label">Created At</span>
-                    <span className="sa-stat-value" style={{ fontSize: 12 }}>
-                      {formatDate(selectedWebsite.created_at)}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="sa-stat-label">Last Event Telemetry</span>
-                    <span className="sa-stat-value" style={{ fontSize: 12 }}>
-                      {formatRelativeTime(selectedWebsite.last_event_at)}
                     </span>
                   </div>
                 </div>
@@ -1649,7 +1730,7 @@ Never expose the API key or secret key in frontend/client-side code.`;
         )}
 
         {/* ============================================================
-            MODAL 4: EDIT WEBSITE
+            MODAL 4: EDIT WEBSITE METADATA
             ============================================================ */}
         {showEditModal && selectedWebsite && (
           <div className="sa-modal-backdrop">
@@ -1657,7 +1738,7 @@ Never expose the API key or secret key in frontend/client-side code.`;
               <div className="sa-modal-header">
                 <div>
                   <h2 className="sa-modal-title">Edit Website Details</h2>
-                  <p className="sa-modal-sub">
+                  <p className="sa-modal-sub" style={{ margin: 0 }}>
                     Update metadata for {selectedWebsite.website_id}
                   </p>
                 </div>
@@ -1669,7 +1750,7 @@ Never expose the API key or secret key in frontend/client-side code.`;
               <form onSubmit={handleEditSubmit}>
                 <div className="sa-modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
                   {formErrors.submit && (
-                    <div className="sa-form-alert error">
+                    <div className="sa-form-alert error" style={{ color: '#ff6b7a', fontSize: '0.85rem' }}>
                       <AlertTriangle size={14} />
                       <span>{formErrors.submit}</span>
                     </div>
@@ -1758,7 +1839,135 @@ Never expose the API key or secret key in frontend/client-side code.`;
         )}
 
         {/* ============================================================
-            MODAL 5: CONFIRM REGENERATE CREDENTIALS
+            MODAL 5: LIFECYCLE CONFIRMATION (Enable / Disable Website)
+            ============================================================ */}
+        {statusConfirmModal.isOpen && statusConfirmModal.website && (
+          <div className="sa-modal-backdrop">
+            <div className="sa-modal" style={{ maxWidth: 480 }}>
+              <div className="sa-modal-header">
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                  <div
+                    style={{
+                      width: 36,
+                      height: 36,
+                      borderRadius: 8,
+                      background:
+                        statusConfirmModal.targetStatus === 'ACTIVE'
+                          ? 'rgba(0, 230, 118, 0.15)'
+                          : 'rgba(255, 176, 32, 0.15)',
+                      border:
+                        statusConfirmModal.targetStatus === 'ACTIVE'
+                          ? '1px solid rgba(0, 230, 118, 0.35)'
+                          : '1px solid rgba(255, 176, 32, 0.35)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      color: statusConfirmModal.targetStatus === 'ACTIVE' ? '#00E676' : '#FFB020',
+                    }}
+                  >
+                    {statusConfirmModal.targetStatus === 'ACTIVE' ? (
+                      <CheckCircle2 size={18} />
+                    ) : (
+                      <Power size={18} />
+                    )}
+                  </div>
+                  <div>
+                    <h2 className="sa-modal-title">
+                      {statusConfirmModal.targetStatus === 'ACTIVE'
+                        ? 'Enable this website integration?'
+                        : 'Disable this website integration?'}
+                    </h2>
+                    <p className="sa-modal-sub" style={{ margin: 0 }}>
+                      {statusConfirmModal.website.name} ({statusConfirmModal.website.website_id})
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="sa-modal-close"
+                  onClick={closeStatusConfirmModal}
+                >
+                  <X size={16} />
+                </button>
+              </div>
+
+              <div className="sa-modal-body">
+                {statusConfirmModal.targetStatus === 'DISABLED' ? (
+                  <div
+                    style={{
+                      background: 'rgba(255, 176, 32, 0.06)',
+                      border: '1px solid rgba(255, 176, 32, 0.2)',
+                      borderRadius: 8,
+                      padding: '14px 16px',
+                      fontSize: 13,
+                      color: 'var(--sa-text)',
+                      lineHeight: 1.5,
+                    }}
+                  >
+                    <p style={{ margin: 0 }}>
+                      Disabling this website integration will pause active telemetry ingestion and operational access.
+                      The website record, credentials, and historical telemetry data will be <strong>safely preserved</strong>.
+                    </p>
+                  </div>
+                ) : (
+                  <div
+                    style={{
+                      background: 'rgba(0, 230, 118, 0.06)',
+                      border: '1px solid rgba(0, 230, 118, 0.2)',
+                      borderRadius: 8,
+                      padding: '14px 16px',
+                      fontSize: 13,
+                      color: 'var(--sa-text)',
+                      lineHeight: 1.5,
+                    }}
+                  >
+                    <p style={{ margin: 0 }}>
+                      Enable this website integration and restore its active operational state?
+                    </p>
+                  </div>
+                )}
+              </div>
+
+              <div className="sa-modal-footer">
+                <button
+                  type="button"
+                  className="sa-btn sa-btn-ghost"
+                  onClick={closeStatusConfirmModal}
+                  disabled={actionLoading}
+                >
+                  Cancel
+                </button>
+                {statusConfirmModal.targetStatus === 'ACTIVE' ? (
+                  <button
+                    type="button"
+                    className="sa-btn sa-btn-primary"
+                    onClick={handleConfirmStatusChange}
+                    disabled={actionLoading}
+                  >
+                    {actionLoading ? 'Enabling…' : 'Enable Website'}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="sa-btn sa-btn-ghost"
+                    style={{
+                      background: 'rgba(255, 176, 32, 0.15)',
+                      color: '#FFB020',
+                      border: '1px solid rgba(255, 176, 32, 0.4)',
+                    }}
+                    onClick={handleConfirmStatusChange}
+                    disabled={actionLoading}
+                  >
+                    {actionLoading ? 'Disabling…' : 'Disable Website'}
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ============================================================
+            MODAL 6: CONFIRM REGENERATE CREDENTIALS
             ============================================================ */}
         {showRegenConfirmModal && selectedWebsite && (
           <div className="sa-modal-backdrop">
@@ -1782,7 +1991,7 @@ Never expose the API key or secret key in frontend/client-side code.`;
                   </div>
                   <div>
                     <h2 className="sa-modal-title">Regenerate Credentials?</h2>
-                    <p className="sa-modal-sub">{selectedWebsite.website_id} — {selectedWebsite.name}</p>
+                    <p className="sa-modal-sub" style={{ margin: 0 }}>{selectedWebsite.website_id} — {selectedWebsite.name}</p>
                   </div>
                 </div>
               </div>
@@ -1829,7 +2038,7 @@ Never expose the API key or secret key in frontend/client-side code.`;
         )}
 
         {/* ============================================================
-            MODAL 6: CONFIRM REVOKE CREDENTIALS
+            MODAL 7: CONFIRM REVOKE CREDENTIALS
             ============================================================ */}
         {showRevokeConfirmModal && selectedWebsite && (
           <div className="sa-modal-backdrop">
@@ -1853,7 +2062,7 @@ Never expose the API key or secret key in frontend/client-side code.`;
                   </div>
                   <div>
                     <h2 className="sa-modal-title">Revoke Credentials?</h2>
-                    <p className="sa-modal-sub">{selectedWebsite.website_id} — {selectedWebsite.name}</p>
+                    <p className="sa-modal-sub" style={{ margin: 0 }}>{selectedWebsite.website_id} — {selectedWebsite.name}</p>
                   </div>
                 </div>
               </div>
@@ -1892,53 +2101,6 @@ Never expose the API key or secret key in frontend/client-side code.`;
                   disabled={actionLoading}
                 >
                   {actionLoading ? 'Revoking…' : 'Revoke Credentials'}
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* ============================================================
-            MODAL 7: CONFIRM DELETE WEBSITE
-            ============================================================ */}
-        {showDeleteConfirmModal && selectedWebsite && (
-          <div className="sa-modal-backdrop">
-            <div className="sa-modal" style={{ maxWidth: 460 }}>
-              <div className="sa-modal-header">
-                <div>
-                  <h2 className="sa-modal-title" style={{ color: 'var(--sa-red)' }}>
-                    Delete Website?
-                  </h2>
-                  <p className="sa-modal-sub">This action cannot be undone.</p>
-                </div>
-              </div>
-
-              <div className="sa-modal-body">
-                <p style={{ fontSize: 13, color: 'var(--sa-text-sub)', margin: 0 }}>
-                  Are you sure you want to permanently delete{' '}
-                  <strong style={{ color: '#F4FFF8' }}>{selectedWebsite.name}</strong> (
-                  <span className="sa-mono" style={{ color: 'var(--sa-green)' }}>
-                    {selectedWebsite.website_id}
-                  </span>
-                  )? All associated credentials and event configurations will be removed.
-                </p>
-              </div>
-
-              <div className="sa-modal-footer">
-                <button
-                  type="button"
-                  className="sa-btn sa-btn-ghost"
-                  onClick={() => setShowDeleteConfirmModal(false)}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  className="sa-btn sa-btn-danger"
-                  onClick={handleConfirmDelete}
-                  disabled={actionLoading}
-                >
-                  {actionLoading ? 'Deleting…' : 'Delete Website'}
                 </button>
               </div>
             </div>

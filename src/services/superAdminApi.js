@@ -35,8 +35,14 @@ async function apiFetch(method, path, body) {
     } catch {
       data = { success: false, error: 'Server returned an unexpected response.' };
     }
+
+    if (!res.ok) {
+      console.warn(`[SuperAdmin API] ${method} ${BASE}${path} | Status: ${res.status} | ${data?.error || 'Unknown error'}`);
+    }
+
     return { ok: res.ok, status: res.status, data };
   } catch (err) {
+    console.warn(`[SuperAdmin API] ${method} ${BASE}${path} | Network Error: ${err.message}`);
     return {
       ok: false,
       status: 0,
@@ -64,6 +70,16 @@ export async function fetchClients() {
 /** POST /api/super-admin/clients */
 export async function createClient(payload) {
   return apiFetch('POST', '/clients', payload);
+}
+
+/** PATCH /api/super-admin/clients/:id/activate */
+export async function activateClient(id) {
+  return apiFetch('PATCH', `/clients/${id}/activate`);
+}
+
+/** PATCH /api/super-admin/clients/:id/deactivate */
+export async function deactivateClient(id) {
+  return apiFetch('PATCH', `/clients/${id}/deactivate`);
 }
 
 // ---------------------------------------------------------------------------
@@ -121,13 +137,29 @@ export async function disableWebsite(id) {
 // Users
 // ---------------------------------------------------------------------------
 /** GET /api/super-admin/users */
-export async function fetchUsers() {
-  return apiFetch('GET', '/users');
+export async function fetchUsers(role) {
+  const query = role ? `?role=${encodeURIComponent(role)}` : '';
+  return apiFetch('GET', `/users${query}`);
 }
 
 /** POST /api/super-admin/users */
 export async function createUser(payload) {
   return apiFetch('POST', '/users', payload);
+}
+
+/** POST /api/super-admin/users/:id/enable */
+export async function enableUser(id) {
+  return apiFetch('POST', `/users/${id}/enable`);
+}
+
+/** POST /api/super-admin/users/:id/disable */
+export async function disableUser(id) {
+  return apiFetch('POST', `/users/${id}/disable`);
+}
+
+/** DELETE /api/super-admin/users/:id */
+export async function deleteUser(id) {
+  return apiFetch('DELETE', `/users/${id}`);
 }
 
 // ---------------------------------------------------------------------------
