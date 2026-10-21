@@ -847,11 +847,12 @@ Never expose the API key or secret key in frontend/client-side code.`;
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredWebsites.map((w) => {
+                  {filteredWebsites.map((w, index) => {
                     const isConnected = w.integration_status === 'CONNECTED';
                     const isPending = w.integration_status === 'PENDING';
                     const isRevoked = w.integration_status === 'REVOKED';
                     const isActive = w.status === 'ACTIVE';
+                    const openUpward = index >= Math.max(1, filteredWebsites.length - 2) && filteredWebsites.length > 2;
 
                     return (
                       <tr key={w.id}>
@@ -993,6 +994,8 @@ Never expose the API key or secret key in frontend/client-side code.`;
                                 e.stopPropagation();
                                 setActiveMenuId(activeMenuId === w.id ? null : w.id);
                               }}
+                              aria-haspopup="true"
+                              aria-expanded={activeMenuId === w.id}
                               aria-label="Actions menu"
                               title="More options"
                             >
@@ -1004,23 +1007,10 @@ Never expose the API key or secret key in frontend/client-side code.`;
                           {activeMenuId === w.id && (
                             <div
                               ref={menuRef}
-                              className="sa-action-menu"
-                              style={{
-                                position: 'absolute',
-                                right: 0,
-                                top: '100%',
-                                zIndex: 100,
-                                minWidth: 200,
-                                background: 'rgba(3, 13, 8, 0.98)',
-                                border: '1px solid var(--sa-border-strong)',
-                                borderRadius: 8,
-                                boxShadow: '0 10px 30px rgba(0,0,0,0.8), 0 0 15px rgba(0,230,118,0.1)',
-                                padding: '4px 0',
-                                backdropFilter: 'blur(12px)',
-                                textAlign: 'left',
-                              }}
+                              className={`sa-action-menu ${openUpward ? 'open-up' : 'open-down'}`}
                             >
                               <button
+                                type="button"
                                 className="sa-action-menu-item"
                                 onClick={() => openIntegrationModal(w)}
                               >
@@ -1029,6 +1019,7 @@ Never expose the API key or secret key in frontend/client-side code.`;
                               </button>
 
                               <button
+                                type="button"
                                 className="sa-action-menu-item"
                                 onClick={() => openEditModal(w)}
                               >
@@ -1037,6 +1028,7 @@ Never expose the API key or secret key in frontend/client-side code.`;
                               </button>
 
                               <button
+                                type="button"
                                 className="sa-action-menu-item"
                                 onClick={() => openRegenerateModal(w)}
                               >
@@ -1044,8 +1036,11 @@ Never expose the API key or secret key in frontend/client-side code.`;
                                 <span>Regenerate Credentials</span>
                               </button>
 
+                              <div className="sa-action-menu-divider" />
+
                               <button
-                                className="sa-action-menu-item"
+                                type="button"
+                                className="sa-action-menu-item sa-action-menu-item--danger"
                                 onClick={() => openRevokeModal(w)}
                               >
                                 <ShieldAlert size={13} style={{ color: 'var(--sa-red)' }} />

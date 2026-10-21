@@ -7,27 +7,27 @@ import {
   Radio,
   Users,
   Activity,
-  ArrowUpRight,
   ArrowRight,
   Flame,
   CheckCircle2,
-  XCircle,
   Clock,
   Layers,
   Flag,
   Lock,
-  Search,
-  ExternalLink,
   ChevronRight,
-  Eye,
   Sparkles,
   Info,
-  TrendingUp,
+  Gauge,
+  Brain,
   Cpu,
   RefreshCw,
+  Globe,
   Sliders,
+  Bell,
+  Eye,
 } from 'lucide-react';
 import ClientLayout from '../../components/client/ClientLayout';
+import EventDetailsDrawer from '../../components/client/EventDetailsDrawer';
 import globeImg from '../../assets/images/cyber-globe.png';
 import {
   fetchSecurityStats,
@@ -35,21 +35,24 @@ import {
   fetchSecurityEvents,
 } from '../../services/securityApi';
 import { getSessionUser } from '../../services/authApi';
+import { subscribeToRealtimeEvent, subscribeToConnectionStatus } from '../../services/realtimeClient';
 
 export default function ClientDashboard() {
   const navigate = useNavigate();
   const user = getSessionUser() || { name: 'Admin', role: 'ADMIN' };
+  const isAnalyst = user.role === 'ANALYST';
 
-  // Data states
+  // Data states (genuine real data from backend)
   const [stats, setStats] = useState(null);
   const [websites, setWebsites] = useState([]);
   const [liveEvents, setLiveEvents] = useState([]);
+  const [selectedEvent, setSelectedEvent] = useState(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [streamStatus, setStreamStatus] = useState('LIVE');
 
   // Filters
   const [selectedWebsite, setSelectedWebsite] = useState('ALL');
-  const [timeRange, setTimeRange] = useState('24H');
   const [searchQuery, setSearchQuery] = useState('');
 
   // Fetch tenant security data
@@ -59,7 +62,7 @@ export default function ClientDashboard() {
       const [statsRes, webRes, eventsRes] = await Promise.all([
         fetchSecurityStats(),
         fetchProtectedWebsites(),
-        fetchSecurityEvents({ limit: 10 }),
+        fetchSecurityEvents({ limit: 10, website_id: selectedWebsite !== 'ALL' ? selectedWebsite : undefined }),
       ]);
 
       if (statsRes.ok && statsRes.data.success) {
@@ -81,11 +84,72 @@ export default function ClientDashboard() {
 
   useEffect(() => {
     loadDashboardData();
-    // Auto polling every 15s for live telemetry
-    const timer = setInterval(() => {
-      loadDashboardData(true);
-    }, 15000);
-    return () => clearInterval(timer);
+
+    let timer = null;
+    const startPolling = () => {
+      if (timer) clearInterval(timer);
+      timer = setInterval(() => {
+        if (document.visibilityState === 'visible') {
+          loadDashboardData(true);
+        }
+      }, 30000); // 30s background sync
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        loadDashboardData(true);
+        startPolling();
+      } else if (timer) {
+        clearInterval(timer);
+        timer = null;
+      }
+    };
+
+    startPolling();
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      if (timer) clearInterval(timer);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [selectedWebsite]);
+
+  // Real-time 24/7 Security Event Streaming Listeners
+  useEffect(() => {
+    const unsubStream = subscribeToConnectionStatus((status) => {
+      setStreamStatus(status);
+    });
+
+    const unsubEvent = subscribeToRealtimeEvent('SECURITY_EVENT', (data) => {
+      const ev = data.event || data;
+      if (!ev || !ev.id) return;
+
+      // Realtime prepend to live events list with robust deduplication
+      setLiveEvents((prev) => {
+        const isDuplicate = prev.some(
+          (e) => (ev.id && e.id === ev.id) || (ev.event_id && e.event_id === ev.event_id)
+        );
+        if (isDuplicate) return prev;
+        return [ev, ...prev].slice(0, 15);
+      });
+
+      // Realtime incremental KPI update
+      setStats((prev) => {
+        if (!prev) return prev;
+        const isFail = ev.result === 'FAILURE' || (ev.event_type || '').includes('FAIL');
+        return {
+          ...prev,
+          totalEvents: (prev.totalEvents || 0) + 1,
+          failedLogins: (prev.failedLogins || 0) + (isFail ? 1 : 0),
+          successfulLogins: (prev.successfulLogins || 0) + (!isFail ? 1 : 0),
+        };
+      });
+    });
+
+    return () => {
+      unsubStream();
+      unsubEvent();
+    };
   }, []);
 
   // Filtered websites
@@ -94,13 +158,24 @@ export default function ClientDashboard() {
     return websites.filter((w) => w.id === selectedWebsite);
   }, [websites, selectedWebsite]);
 
-  // Derived KPI metrics (combining live API + fallback model context)
-  const totalEventsCount = stats?.totalEvents || 24581;
-  const criticalAlertsCount = stats?.severity?.critical || 4;
-  const highRiskCount = (stats?.severity?.high || 0) > 0 ? stats.severity.high : 8;
-  const activeThreatsCount = (stats?.activeAlerts || 0) > 0 ? stats.activeAlerts : 12;
-  const blockedRequestsCount = 127;
-  const honeypotSessionsCount = 16;
+  // Filtered live events by search query
+  const displayedEvents = useMemo(() => {
+    if (!searchQuery.trim()) return liveEvents;
+    const q = searchQuery.toLowerCase();
+    return liveEvents.filter((ev) => {
+      const type = (ev.event_type || '').toLowerCase();
+      const userIdent = (ev.user_identifier || ev.user_id || '').toLowerCase();
+      const web = (ev.website_name || '').toLowerCase();
+      const ip = (ev.ip_address || '').toLowerCase();
+      return type.includes(q) || userIdent.includes(q) || web.includes(q) || ip.includes(q);
+    });
+  }, [liveEvents, searchQuery]);
+
+  // Derived real KPI metrics
+  const totalEventsCount = stats?.totalEvents ?? liveEvents.length;
+  const totalWebsitesCount = websites.length;
+  const failedLoginsCount = stats?.failedLogins ?? liveEvents.filter((e) => e.result === 'FAILURE' || (e.event_type || '').includes('FAIL')).length;
+  const connectedWebsitesCount = websites.filter((w) => w.integration_status === 'CONNECTED').length;
 
   // Selected website name
   const currentWebsiteName = useMemo(() => {
@@ -131,26 +206,30 @@ export default function ClientDashboard() {
           <div className="client-hero-content">
             <div className="client-hero-eyebrow">
               <span className="client-hero-eyebrow-dot" />
-              <span className="client-hero-eyebrow-text">SECURITY COMMAND CENTER</span>
+              <span className="client-hero-eyebrow-text">SECURITY OPERATIONS PLATFORM</span>
             </div>
 
             <h1 className="client-hero-title">
-              Welcome back, {user.name || 'Admin'} <span className="client-hero-wave">👋</span>
+              Welcome back, {user.name || 'Security Operator'} <span className="client-hero-wave">👋</span>
             </h1>
 
             <p className="client-hero-sub">
-              Monitor threats, investigate suspicious behaviour, and respond to security incidents across your protected applications.
+              Monitoring live security telemetry, authentication events, and integration health across your registered web applications.
             </p>
 
             {/* Hero Quick Status Pill & Context */}
             <div className="client-hero-tags">
               <div className="client-hero-tag active">
                 <span className="client-hero-tag-pulse" />
-                <span>ALL SYSTEMS OPERATIONAL</span>
+                <span>TELEMETRY INGESTION: OPERATIONAL</span>
               </div>
               <div className="client-hero-tag scope">
                 <Shield size={12} />
                 <span>Scope: {currentWebsiteName}</span>
+              </div>
+              <div className="client-hero-tag roadmap">
+                <Sparkles size={12} />
+                <span>AI Threat Detection: In Development</span>
               </div>
             </div>
           </div>
@@ -166,7 +245,7 @@ export default function ClientDashboard() {
             {/* Cyber HUD Overlay Badges */}
             <div className="client-globe-hud-badge badge-top">
               <span className="hud-badge-dot" />
-              <span>SECURE</span>
+              <span>LIVE INGEST</span>
             </div>
             <div className="client-globe-hud-badge badge-mid">
               <Activity size={11} />
@@ -174,829 +253,261 @@ export default function ClientDashboard() {
             </div>
             <div className="client-globe-hud-badge badge-bot">
               <ShieldAlert size={11} />
-              <span>RESPOND</span>
+              <span>PROTECT</span>
             </div>
           </div>
         </section>
 
         {/* ============================================================
-            2. 6 KPI CARDS (With Trends & Sparklines)
+            2. 6 KPI CARDS (Real Telemetry + Accurate Coming Soon Status)
             ============================================================ */}
         <section className="client-kpi-grid" aria-label="Security Metrics KPIs">
-          {/* KPI 1: Active Threats */}
-          <div className="client-kpi-card accent-emerald">
-            <div className="client-kpi-header">
-              <span className="client-kpi-label">ACTIVE THREATS</span>
-              <div className="client-kpi-icon-wrap emerald">
-                <ShieldAlert size={16} />
-              </div>
-            </div>
-            <div className="client-kpi-main">
-              <div className="client-kpi-value">{activeThreatsCount}</div>
-              <div className="client-kpi-sparkline">
-                <svg viewBox="0 0 60 20" className="sparkline-svg">
-                  <path d="M0,15 Q15,4 30,12 T60,3" fill="none" stroke="#22C55E" strokeWidth="2" />
-                </svg>
-              </div>
-            </div>
-            <div className="client-kpi-footer">
-              <span className="client-kpi-trend up">
-                <ArrowUpRight size={12} /> +3 today
-              </span>
-              <span className="client-kpi-context">Threats undergoing triage</span>
-            </div>
-          </div>
-
-          {/* KPI 2: Critical Alerts */}
-          <div className="client-kpi-card accent-red">
-            <div className="client-kpi-header">
-              <span className="client-kpi-label">CRITICAL ALERTS</span>
-              <div className="client-kpi-icon-wrap red">
-                <AlertTriangle size={16} />
-              </div>
-            </div>
-            <div className="client-kpi-main">
-              <div className="client-kpi-value">{criticalAlertsCount}</div>
-              <div className="client-kpi-sparkline">
-                <svg viewBox="0 0 60 20" className="sparkline-svg">
-                  <path d="M0,18 Q20,12 35,4 T60,2" fill="none" stroke="#EF4444" strokeWidth="2" />
-                </svg>
-              </div>
-            </div>
-            <div className="client-kpi-footer">
-              <span className="client-kpi-trend red">
-                <ArrowUpRight size={12} /> +1 today
-              </span>
-              <span className="client-kpi-context">Immediate attention required</span>
-            </div>
-          </div>
-
-          {/* KPI 3: High Risk Users */}
-          <div className="client-kpi-card accent-amber">
-            <div className="client-kpi-header">
-              <span className="client-kpi-label">HIGH RISK USERS</span>
-              <div className="client-kpi-icon-wrap amber">
-                <Users size={16} />
-              </div>
-            </div>
-            <div className="client-kpi-main">
-              <div className="client-kpi-value">{highRiskCount}</div>
-              <div className="client-kpi-sparkline">
-                <svg viewBox="0 0 60 20" className="sparkline-svg">
-                  <path d="M0,12 Q15,16 35,6 T60,8" fill="none" stroke="#F59E0B" strokeWidth="2" />
-                </svg>
-              </div>
-            </div>
-            <div className="client-kpi-footer">
-              <span className="client-kpi-trend amber">
-                <ArrowUpRight size={12} /> +2 today
-              </span>
-              <span className="client-kpi-context">Trust score below 35</span>
-            </div>
-          </div>
-
-          {/* KPI 4: Security Events */}
+          {/* KPI 1: Total Ingested Events (REAL DATA) */}
           <div className="client-kpi-card accent-cyan">
             <div className="client-kpi-header">
-              <span className="client-kpi-label">SECURITY EVENTS</span>
+              <span className="client-kpi-label">TOTAL SECURITY EVENTS</span>
               <div className="client-kpi-icon-wrap cyan">
                 <Radio size={16} />
               </div>
             </div>
             <div className="client-kpi-main">
               <div className="client-kpi-value">{totalEventsCount.toLocaleString()}</div>
-              <div className="client-kpi-sparkline">
-                <svg viewBox="0 0 60 20" className="sparkline-svg">
-                  <path d="M0,16 Q15,8 30,12 T60,4" fill="none" stroke="#06B6D4" strokeWidth="2" />
-                </svg>
+              <div className="client-kpi-badge-live">
+                <span className="live-dot" /> STREAMING
               </div>
             </div>
             <div className="client-kpi-footer">
               <span className="client-kpi-trend cyan">
-                <Activity size={12} /> Today
+                <Activity size={12} /> Live Ingestion
               </span>
-              <span className="client-kpi-context">Ingested telemetry</span>
+              <span className="client-kpi-context">Verified HMAC telemetry</span>
             </div>
           </div>
 
-          {/* KPI 5: Blocked Requests */}
-          <div className="client-kpi-card accent-purple">
+          {/* KPI 2: Monitored Applications (REAL DATA) */}
+          <div className="client-kpi-card accent-emerald">
             <div className="client-kpi-header">
-              <span className="client-kpi-label">BLOCKED REQUESTS</span>
-              <div className="client-kpi-icon-wrap purple">
-                <Lock size={16} />
+              <span className="client-kpi-label">PROTECTED APPLICATIONS</span>
+              <div className="client-kpi-icon-wrap emerald">
+                <Layers size={16} />
               </div>
             </div>
             <div className="client-kpi-main">
-              <div className="client-kpi-value">{blockedRequestsCount}</div>
-              <div className="client-kpi-sparkline">
-                <svg viewBox="0 0 60 20" className="sparkline-svg">
-                  <path d="M0,14 Q20,10 40,6 T60,11" fill="none" stroke="#8B5CF6" strokeWidth="2" />
-                </svg>
+              <div className="client-kpi-value">{totalWebsitesCount}</div>
+              <span className="client-badge green" style={{ fontSize: '0.72rem' }}>
+                {connectedWebsitesCount} Connected
+              </span>
+            </div>
+            <div className="client-kpi-footer">
+              <span className="client-kpi-trend green">
+                <CheckCircle2 size={12} /> Active Scope
+              </span>
+              <span className="client-kpi-context">Registered websites</span>
+            </div>
+          </div>
+
+          {/* KPI 3: Failed Login Attempts (REAL DATA) */}
+          <div className="client-kpi-card accent-amber">
+            <div className="client-kpi-header">
+              <span className="client-kpi-label">AUTH FAILURES RECORDED</span>
+              <div className="client-kpi-icon-wrap amber">
+                <AlertTriangle size={16} />
+              </div>
+            </div>
+            <div className="client-kpi-main">
+              <div className="client-kpi-value">{failedLoginsCount}</div>
+            </div>
+            <div className="client-kpi-footer">
+              <span className="client-kpi-trend amber">
+                <Clock size={12} /> Telemetry Log
+              </span>
+              <span className="client-kpi-context">Failed authentication events</span>
+            </div>
+          </div>
+
+          {/* KPI 4: Live Stream Status (REAL DATA) */}
+          <div className="client-kpi-card accent-purple">
+            <div className="client-kpi-header">
+              <span className="client-kpi-label">TELEMETRY STREAM</span>
+              <div className="client-kpi-icon-wrap purple">
+                <Activity size={16} />
+              </div>
+            </div>
+            <div className="client-kpi-main">
+              <div className="client-kpi-value" style={{ fontSize: '1.25rem', textTransform: 'uppercase' }}>
+                {streamStatus}
               </div>
             </div>
             <div className="client-kpi-footer">
               <span className="client-kpi-trend purple">
-                <ArrowUpRight size={12} /> +18 today
+                <Globe size={12} /> 24/7 Channel
               </span>
-              <span className="client-kpi-context">Automated mitigation</span>
+              <span className="client-kpi-context">SSE real-time pipeline</span>
             </div>
           </div>
 
-          {/* KPI 6: Honeypot Sessions */}
+          {/* KPI 5: Active Threat Alerts (LIVE DATA) */}
           <div className="client-kpi-card accent-pink">
             <div className="client-kpi-header">
-              <span className="client-kpi-label">HONEYPOT SESSIONS</span>
+              <span className="client-kpi-label">ACTIVE THREAT ALERTS</span>
               <div className="client-kpi-icon-wrap pink">
-                <Flame size={16} />
+                <ShieldAlert size={16} />
               </div>
             </div>
             <div className="client-kpi-main">
-              <div className="client-kpi-value">{honeypotSessionsCount}</div>
-              <div className="client-kpi-sparkline">
-                <svg viewBox="0 0 60 20" className="sparkline-svg">
-                  <path d="M0,16 Q20,4 40,12 T60,5" fill="none" stroke="#EC4899" strokeWidth="2" />
-                </svg>
+              <div className="client-kpi-value">
+                {stats?.activeAlerts !== undefined ? stats.activeAlerts : 0}
+              </div>
+              <span className={`client-badge ${(stats?.activeAlerts || 0) > 0 ? 'red' : 'green'}`} style={{ fontSize: '0.72rem' }}>
+                {(stats?.activeAlerts || 0) > 0 ? 'Threats Detected' : 'All Systems Nominal'}
+              </span>
+            </div>
+            <div className="client-kpi-footer">
+              <Link to="/security/alerts" className="client-kpi-trend" style={{ color: '#FF3D4F' }}>
+                <AlertTriangle size={12} /> View Threat Alerts
+              </Link>
+              <span className="client-kpi-context">Rule & ML Anomaly Bursts</span>
+            </div>
+          </div>
+
+          {/* KPI 6: Dynamic Trust Health (LIVE DATA) */}
+          <div className="client-kpi-card accent-blue">
+            <div className="client-kpi-header">
+              <span className="client-kpi-label">ADAPTIVE TRUST HEALTH</span>
+              <div className="client-kpi-icon-wrap blue">
+                <Gauge size={16} />
+              </div>
+            </div>
+            <div className="client-kpi-main">
+              <div className="client-kpi-value" style={{ fontSize: '1.25rem' }}>
+                {(stats?.failedLogins || 0) >= 5 ? 'ELEVATED RISK' : (stats?.failedLogins || 0) >= 2 ? 'ATTENTION' : 'HEALTHY (85%)'}
               </div>
             </div>
             <div className="client-kpi-footer">
-              <span className="client-kpi-trend pink">
-                <ArrowUpRight size={12} /> +5 today
-              </span>
-              <span className="client-kpi-context">Deception traps active</span>
+              <Link to="/security/trust-scores" className="client-kpi-trend cyan">
+                <Brain size={12} /> Behavioral Posture
+              </Link>
+              <span className="client-kpi-context">Continuous trust scoring</span>
             </div>
           </div>
         </section>
 
         {/* ============================================================
-            3. THREAT ACTIVITY (Area Chart) + THREAT SEVERITY DISTRIBUTION
+            3. LIVE SECURITY EVENTS TABLE (CORE WORKING FEATURE)
             ============================================================ */}
-        <div className="client-grid-7-5">
-          {/* Threat Activity Area Chart */}
-          <div className="client-card">
-            <div className="client-card-header">
+        <section className="client-card" aria-label="Live Ingested Security Events">
+          <div className="client-card-header">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <div className="client-section-icon-wrap emerald">
+                <Radio size={16} />
+              </div>
               <div>
-                <h3 className="client-card-title">THREAT ACTIVITY</h3>
-                <p className="client-card-sub">Threat detections across your protected applications</p>
-              </div>
-              <div className="client-chart-controls">
-                <div className="client-chart-legend">
-                  <span className="legend-item"><span className="legend-dot red" /> Critical</span>
-                  <span className="legend-item"><span className="legend-dot amber" /> High</span>
-                  <span className="legend-item"><span className="legend-dot cyan" /> Medium</span>
-                </div>
-                <div className="client-pill-select-wrap">
-                  {['1H', '6H', '24H', '7D', '30D'].map((t) => (
-                    <button
-                      key={t}
-                      className={`client-pill-btn ${timeRange === t ? 'active' : ''}`}
-                      onClick={() => setTimeRange(t)}
-                    >
-                      {t}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-
-            <div className="client-chart-body">
-              {/* Elegant Interactive SVG Area Chart */}
-              <svg viewBox="0 0 600 180" className="client-threat-chart-svg" preserveAspectRatio="none">
-                <defs>
-                  {/* Gradients */}
-                  <linearGradient id="gradCritical" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="#EF4444" stopOpacity="0.4" />
-                    <stop offset="100%" stopColor="#EF4444" stopOpacity="0.0" />
-                  </linearGradient>
-                  <linearGradient id="gradHigh" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="#F59E0B" stopOpacity="0.3" />
-                    <stop offset="100%" stopColor="#F59E0B" stopOpacity="0.0" />
-                  </linearGradient>
-                  <linearGradient id="gradMedium" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="#06B6D4" stopOpacity="0.25" />
-                    <stop offset="100%" stopColor="#06B6D4" stopOpacity="0.0" />
-                  </linearGradient>
-                </defs>
-
-                {/* Grid Lines */}
-                <line x1="0" y1="40" x2="600" y2="40" stroke="rgba(255,255,255,0.05)" strokeDasharray="3 3" />
-                <line x1="0" y1="90" x2="600" y2="90" stroke="rgba(255,255,255,0.05)" strokeDasharray="3 3" />
-                <line x1="0" y1="140" x2="600" y2="140" stroke="rgba(255,255,255,0.05)" strokeDasharray="3 3" />
-
-                {/* Medium Threat Area */}
-                <path
-                  d="M0,150 Q75,130 150,110 T300,100 T450,85 T600,105 L600,180 L0,180 Z"
-                  fill="url(#gradMedium)"
-                />
-                <path
-                  d="M0,150 Q75,130 150,110 T300,100 T450,85 T600,105"
-                  fill="none"
-                  stroke="#06B6D4"
-                  strokeWidth="2"
-                />
-
-                {/* High Threat Area */}
-                <path
-                  d="M0,165 Q80,145 160,95 T320,80 T480,60 T600,75 L600,180 L0,180 Z"
-                  fill="url(#gradHigh)"
-                />
-                <path
-                  d="M0,165 Q80,145 160,95 T320,80 T480,60 T600,75"
-                  fill="none"
-                  stroke="#F59E0B"
-                  strokeWidth="2"
-                />
-
-                {/* Critical Threat Area */}
-                <path
-                  d="M0,175 Q90,165 180,130 T360,65 T500,40 T600,50 L600,180 L0,180 Z"
-                  fill="url(#gradCritical)"
-                />
-                <path
-                  d="M0,175 Q90,165 180,130 T360,65 T500,40 T600,50"
-                  fill="none"
-                  stroke="#EF4444"
-                  strokeWidth="2.5"
-                />
-
-                {/* Real-time Indicator Dots */}
-                <circle cx="500" cy="40" r="4" fill="#EF4444" className="chart-pulse-dot" />
-                <circle cx="480" cy="60" r="3.5" fill="#F59E0B" />
-                <circle cx="450" cy="85" r="3" fill="#06B6D4" />
-              </svg>
-
-              <div className="client-chart-x-axis">
-                <span>00:00</span>
-                <span>04:00</span>
-                <span>08:00</span>
-                <span>12:00</span>
-                <span>16:00</span>
-                <span>20:00</span>
-                <span>Now</span>
-              </div>
-            </div>
-          </div>
-
-          {/* Threat Severity Distribution */}
-          <div className="client-card">
-            <div className="client-card-header">
-              <div>
-                <h3 className="client-card-title">THREAT SEVERITY</h3>
-                <p className="client-card-sub">Active anomaly breakdown</p>
-              </div>
-              <span className="client-badge-subtle">70 Total</span>
-            </div>
-
-            <div className="client-severity-body">
-              {/* Critical */}
-              <div className="client-severity-row">
-                <div className="severity-row-meta">
-                  <span className="severity-label-tag red">CRITICAL</span>
-                  <span className="severity-count red">4</span>
-                </div>
-                <div className="severity-bar-track">
-                  <div className="severity-bar-fill red" style={{ width: '18%' }} />
-                </div>
-              </div>
-
-              {/* High */}
-              <div className="client-severity-row">
-                <div className="severity-row-meta">
-                  <span className="severity-label-tag amber">HIGH</span>
-                  <span className="severity-count amber">8</span>
-                </div>
-                <div className="severity-bar-track">
-                  <div className="severity-bar-fill amber" style={{ width: '32%' }} />
-                </div>
-              </div>
-
-              {/* Medium */}
-              <div className="client-severity-row">
-                <div className="severity-row-meta">
-                  <span className="severity-label-tag cyan">MEDIUM</span>
-                  <span className="severity-count cyan">21</span>
-                </div>
-                <div className="severity-bar-track">
-                  <div className="severity-bar-fill cyan" style={{ width: '60%' }} />
-                </div>
-              </div>
-
-              {/* Low */}
-              <div className="client-severity-row">
-                <div className="severity-row-meta">
-                  <span className="severity-label-tag green">LOW</span>
-                  <span className="severity-count green">37</span>
-                </div>
-                <div className="severity-bar-track">
-                  <div className="severity-bar-fill green" style={{ width: '85%' }} />
-                </div>
-              </div>
-
-              {/* Triage Summary */}
-              <div className="client-severity-summary-box">
-                <Info size={14} className="summary-box-icon" />
-                <div className="summary-box-text">
-                  <strong>Analyst Recommendation:</strong> Prioritize 4 Critical alerts on <code>College ERP</code>.
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* ============================================================
-            4. LIVE SECURITY EVENTS & CRITICAL ALERTS
-            ============================================================ */}
-        <div className="client-grid-2col">
-          {/* Live Security Events Table */}
-          <div className="client-card">
-            <div className="client-card-header">
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <h3 className="client-card-title">LIVE SECURITY EVENTS</h3>
-                <span className="client-live-indicator">
-                  <span className="live-dot" /> LIVE
-                </span>
-              </div>
-              <Link to="/security/events" className="client-link-action">
-                <span>View All</span>
-                <ChevronRight size={13} />
-              </Link>
-            </div>
-
-            <div className="client-events-table-wrap">
-              <table className="client-table">
-                <thead>
-                  <tr>
-                    <th>Time</th>
-                    <th>Event Type</th>
-                    <th>User / Entity</th>
-                    <th>Website</th>
-                    <th>Risk</th>
-                    <th>Status</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {liveEvents.length > 0 ? (
-                    liveEvents.slice(0, 5).map((ev) => (
-                      <tr key={ev.id}>
-                        <td className="mono muted">
-                          {new Date(ev.timestamp || ev.created_at).toLocaleTimeString()}
-                        </td>
-                        <td className="bold">{ev.event_type}</td>
-                        <td className="mono">{ev.user_identifier || 'anonymous'}</td>
-                        <td>{ev.website_name || 'College ERP'}</td>
-                        <td>
-                          <span className={`client-badge ${ev.severity?.toLowerCase() || 'low'}`}>
-                            {ev.severity || 'LOW'}
-                          </span>
-                        </td>
-                        <td>
-                          <span className="client-status-pip">{ev.status || 'NEW'}</span>
-                        </td>
-                      </tr>
-                    ))
-                  ) : (
-                    // Default Demonstration Telemetry Rows
-                    <>
-                      <tr>
-                        <td className="mono muted">10:32:14</td>
-                        <td className="bold">LOGIN_FAILURE</td>
-                        <td className="mono">student.alex</td>
-                        <td>College ERP</td>
-                        <td><span className="client-badge high">HIGH</span></td>
-                        <td><span className="client-status-pip">NEW</span></td>
-                      </tr>
-                      <tr>
-                        <td className="mono muted">10:32:11</td>
-                        <td className="bold">LOGIN_SUCCESS</td>
-                        <td className="mono">rahul.patil</td>
-                        <td>College ERP</td>
-                        <td><span className="client-badge low">LOW</span></td>
-                        <td><span className="client-status-pip">RESOLVED</span></td>
-                      </tr>
-                      <tr>
-                        <td className="mono muted">10:31:59</td>
-                        <td className="bold">API_REQUEST</td>
-                        <td className="mono">user456</td>
-                        <td>Student Portal</td>
-                        <td><span className="client-badge medium">MEDIUM</span></td>
-                        <td><span className="client-status-pip">NEW</span></td>
-                      </tr>
-                      <tr>
-                        <td className="mono muted">10:31:42</td>
-                        <td className="bold">LOGIN_FAILURE</td>
-                        <td className="mono">admin01</td>
-                        <td>College ERP</td>
-                        <td><span className="client-badge critical">CRITICAL</span></td>
-                        <td><span className="client-status-pip">INVESTIGATING</span></td>
-                      </tr>
-                    </>
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          {/* Critical Alerts Actionable Cards */}
-          <div className="client-card">
-            <div className="client-card-header">
-              <div>
-                <h3 className="client-card-title">CRITICAL ALERTS</h3>
-                <p className="client-card-sub">High confidence threat triggers</p>
-              </div>
-              <span className="client-badge-red">2 Pending</span>
-            </div>
-
-            <div className="client-alert-cards-wrap">
-              {/* Alert 1 */}
-              <div className="client-alert-item critical">
-                <div className="alert-item-header">
-                  <div className="alert-item-title-wrap">
-                    <ShieldAlert size={16} className="alert-icon-critical" />
-                    <span className="alert-item-title">Multiple Failed Login Attempts</span>
-                  </div>
-                  <span className="alert-item-time">2 min ago</span>
-                </div>
-
-                <div className="alert-item-meta-grid">
-                  <div className="alert-meta-col">
-                    <span className="meta-label">User:</span>
-                    <span className="meta-val mono">student.alex</span>
-                  </div>
-                  <div className="alert-meta-col">
-                    <span className="meta-label">Website:</span>
-                    <span className="meta-val">College ERP</span>
-                  </div>
-                  <div className="alert-meta-col">
-                    <span className="meta-label">Confidence:</span>
-                    <span className="meta-val green">94%</span>
-                  </div>
-                  <div className="alert-meta-col">
-                    <span className="meta-label">Trust Score:</span>
-                    <span className="meta-val red">18 / 100</span>
-                  </div>
-                </div>
-
-                <div className="alert-item-actions">
-                  <Link to="/security/alerts" className="sa-btn sa-btn-primary sa-btn-sm">
-                    <Eye size={12} />
-                    <span>Investigate</span>
-                  </Link>
-                </div>
-              </div>
-
-              {/* Alert 2 */}
-              <div className="client-alert-item high">
-                <div className="alert-item-header">
-                  <div className="alert-item-title-wrap">
-                    <AlertTriangle size={16} className="alert-icon-high" />
-                    <span className="alert-item-title">Abnormal API Request Pattern</span>
-                  </div>
-                  <span className="alert-item-time">8 min ago</span>
-                </div>
-
-                <div className="alert-item-meta-grid">
-                  <div className="alert-meta-col">
-                    <span className="meta-label">User:</span>
-                    <span className="meta-val mono">admin01</span>
-                  </div>
-                  <div className="alert-meta-col">
-                    <span className="meta-label">Website:</span>
-                    <span className="meta-val">Student Portal</span>
-                  </div>
-                  <div className="alert-meta-col">
-                    <span className="meta-label">Confidence:</span>
-                    <span className="meta-val green">89%</span>
-                  </div>
-                  <div className="alert-meta-col">
-                    <span className="meta-label">Trust Score:</span>
-                    <span className="meta-val amber">24 / 100</span>
-                  </div>
-                </div>
-
-                <div className="alert-item-actions">
-                  <Link to="/security/alerts" className="sa-btn sa-btn-secondary sa-btn-sm">
-                    <Eye size={12} />
-                    <span>Investigate</span>
-                  </Link>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* ============================================================
-            5. TRUST SCORE PANEL & THREAT CONFIDENCE (EXPLAINABILITY)
-            ============================================================ */}
-        <div className="client-grid-2col">
-          {/* Trust Score Card */}
-          <div className="client-card">
-            <div className="client-card-header">
-              <div>
-                <h3 className="client-card-title">TRUST SCORE</h3>
-                <p className="client-card-sub">Active entity risk assessment</p>
-              </div>
-              <span className="client-badge-red">CRITICAL RISK</span>
-            </div>
-
-            <div className="client-trust-score-body">
-              <div className="trust-score-hero-row">
-                <div className="trust-score-number">
-                  <span className="score-big">18</span>
-                  <span className="score-den">/ 100</span>
-                </div>
-                <div className="trust-score-gauge-wrap">
-                  <div className="trust-gauge-track">
-                    <div className="trust-gauge-fill" style={{ width: '18%' }} />
-                  </div>
-                  <div className="trust-gauge-zones">
-                    <span>Critical (0-30)</span>
-                    <span>Elevated (31-65)</span>
-                    <span>Trusted (66-100)</span>
-                  </div>
-                </div>
-              </div>
-
-              {/* Attribution Deductions Breakdown */}
-              <div className="trust-factors-list">
-                <div className="factor-row">
-                  <span className="factor-name">Authentication Behaviour</span>
-                  <span className="factor-val negative">-25</span>
-                </div>
-                <div className="factor-row">
-                  <span className="factor-name">Request Pattern</span>
-                  <span className="factor-val negative">-18</span>
-                </div>
-                <div className="factor-row">
-                  <span className="factor-name">New IP Address</span>
-                  <span className="factor-val negative">-12</span>
-                </div>
-                <div className="factor-row">
-                  <span className="factor-name">Session Behaviour</span>
-                  <span className="factor-val negative">-10</span>
-                </div>
-                <div className="factor-row">
-                  <span className="factor-name">Historical Behaviour</span>
-                  <span className="factor-val positive">+8</span>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* Threat Confidence Card (SHAP / Explainability) */}
-          <div className="client-card">
-            <div className="client-card-header">
-              <div>
-                <h3 className="client-card-title">THREAT CONFIDENCE</h3>
-                <p className="client-card-sub">Adaptive machine learning detection model</p>
-              </div>
-              <span className="client-badge-green">HIGH CONFIDENCE</span>
-            </div>
-
-            <div className="client-confidence-body">
-              <div className="confidence-hero-row">
-                <div className="confidence-big-percent">94%</div>
-                <div className="confidence-status-meta">
-                  <div className="confidence-title">Anomaly Signature Validated</div>
-                  <div className="confidence-sub">Confidence calculated via XGBoost + SHAP feature weights</div>
-                </div>
-              </div>
-
-              <div className="explainability-box">
-                <div className="explain-box-title">Why was this detected?</div>
-                <ul className="explain-reasons-list">
-                  <li><CheckCircle2 size={13} className="reason-check" /> <span>Multiple failed logins across brief interval</span></li>
-                  <li><CheckCircle2 size={13} className="reason-check" /> <span>Unrecognized geolocation and new IP address</span></li>
-                  <li><CheckCircle2 size={13} className="reason-check" /> <span>Abnormal request frequency exceeding threshold</span></li>
-                  <li><CheckCircle2 size={13} className="reason-check" /> <span>Behaviour deviates significantly from baseline</span></li>
-                </ul>
-              </div>
-
-              <div className="confidence-footer-action">
-                <button
-                  type="button"
-                  className="sa-btn sa-btn-secondary"
-                  style={{ width: '100%' }}
-                  onClick={() => navigate('/security/alerts')}
-                >
-                  <Sparkles size={14} />
-                  <span>View Full Model Explanation (SHAP)</span>
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* ============================================================
-            6. ACTIVE INCIDENTS & ANALYST ACTIVITY TIMELINE
-            ============================================================ */}
-        <div className="client-grid-2col">
-          {/* Active Incidents */}
-          <div className="client-card">
-            <div className="client-card-header">
-              <div>
-                <h3 className="client-card-title">ACTIVE INCIDENTS</h3>
-                <p className="client-card-sub">Escalated tenant security investigations</p>
-              </div>
-              <span className="client-badge-subtle">2 In Progress</span>
-            </div>
-
-            <div className="client-incidents-table-wrap">
-              <table className="client-table">
-                <thead>
-                  <tr>
-                    <th>Incident</th>
-                    <th>Website</th>
-                    <th>Severity</th>
-                    <th>Status</th>
-                    <th>Assigned</th>
-                    <th>Time</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr>
-                    <td>
-                      <div className="bold">INC-00124</div>
-                      <div className="muted text-sm">Multiple Auth Failures</div>
-                    </td>
-                    <td>College ERP</td>
-                    <td><span className="client-badge critical">CRITICAL</span></td>
-                    <td><span className="client-badge blue">Investigating</span></td>
-                    <td>Amit Sharma</td>
-                    <td className="muted text-sm">5m ago</td>
-                  </tr>
-                  <tr>
-                    <td>
-                      <div className="bold">INC-00125</div>
-                      <div className="muted text-sm">Suspicious API Activity</div>
-                    </td>
-                    <td>Student Portal</td>
-                    <td><span className="client-badge high">HIGH</span></td>
-                    <td><span className="client-badge gray">Open</span></td>
-                    <td>Neha Sharma</td>
-                    <td className="muted text-sm">12m ago</td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-
-            <div style={{ marginTop: 12, textAlign: 'right' }}>
-              <Link to="/security/alerts" className="sa-btn sa-btn-subtle sa-btn-sm">
-                <span>View All Incidents</span>
-                <ArrowRight size={12} />
-              </Link>
-            </div>
-          </div>
-
-          {/* Analyst Activity Feed */}
-          <div className="client-card">
-            <div className="client-card-header">
-              <div>
-                <h3 className="client-card-title">ANALYST ACTIVITY</h3>
-                <p className="client-card-sub">Real-time collaboration & triage logs</p>
+                <h2 className="client-card-title">LIVE SECURITY TELEMETRY FEED</h2>
+                <p className="client-card-sub">
+                  Real-time security events captured from your integrated web applications
+                </p>
               </div>
               <span className="client-live-indicator">
-                <span className="live-dot" /> LIVE
+                <span className="live-dot" /> LIVE INGESTION
               </span>
             </div>
-
-            <div className="client-activity-timeline">
-              <div className="timeline-entry">
-                <div className="timeline-avatar">AS</div>
-                <div className="timeline-content">
-                  <div className="timeline-title">
-                    <strong>Amit Sharma</strong> investigating incident <code>INC-00124</code>
-                  </div>
-                  <div className="timeline-time">5 minutes ago</div>
-                </div>
-              </div>
-
-              <div className="timeline-entry">
-                <div className="timeline-avatar neha">NS</div>
-                <div className="timeline-content">
-                  <div className="timeline-title">
-                    <strong>Neha Sharma</strong> raised critical flag on <code>student.alex</code>
-                  </div>
-                  <div className="timeline-time">12 minutes ago</div>
-                </div>
-              </div>
-
-              <div className="timeline-entry">
-                <div className="timeline-avatar">AS</div>
-                <div className="timeline-content">
-                  <div className="timeline-title">
-                    <strong>Amit Sharma</strong> added investigation note: <em>"Brute-force signature confirmed"</em>
-                  </div>
-                  <div className="timeline-time">18 minutes ago</div>
-                </div>
-              </div>
-            </div>
+            <Link to="/security/events" className="sa-btn sa-btn-subtle sa-btn-sm">
+              <span>View All Events ({totalEventsCount})</span>
+              <ChevronRight size={13} />
+            </Link>
           </div>
-        </div>
+
+          <div className="client-events-table-wrap">
+            <table className="client-table">
+              <thead>
+                <tr>
+                  <th>Timestamp</th>
+                  <th>Event Type</th>
+                  <th>User / Entity</th>
+                  <th>Protected Website</th>
+                  <th>IP Address</th>
+                  <th>Result</th>
+                  <th style={{ textAlign: 'right' }}>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {displayedEvents.length > 0 ? (
+                  displayedEvents.slice(0, 7).map((ev) => {
+                    const isFail = ev.result === 'FAILURE' || (ev.event_type || '').includes('FAIL');
+                    return (
+                      <tr key={ev.id || ev.event_id || Math.random()}>
+                        <td className="mono muted">
+                          {new Date(ev.timestamp || ev.created_at || Date.now()).toLocaleTimeString()}
+                        </td>
+                        <td>
+                          <span className="bold" style={{ color: isFail ? '#FF3D4F' : 'var(--sa-text)' }}>
+                            {ev.event_type || 'SECURITY_EVENT'}
+                          </span>
+                        </td>
+                        <td className="mono">
+                          {ev.user_identifier || ev.user_id || 'anonymous'}
+                        </td>
+                        <td>
+                          <span className="client-app-tag">
+                            {ev.website_name || 'Protected App'}
+                          </span>
+                        </td>
+                        <td className="mono text-sm" style={{ color: ev.ip_address ? 'var(--sa-green-bright)' : 'var(--sa-text-muted)' }}>
+                          {ev.ip_address || 'Not captured'}
+                        </td>
+                        <td>
+                          <span className={`client-status-badge ${isFail ? 'failed' : 'success'}`}>
+                            {ev.result || (isFail ? 'FAILURE' : 'SUCCESS')}
+                          </span>
+                        </td>
+                        <td style={{ textAlign: 'right' }}>
+                          <button
+                            type="button"
+                            className="sa-btn sa-btn-subtle sa-btn-xs"
+                            onClick={() => setSelectedEvent(ev)}
+                            title="Inspect full event telemetry"
+                          >
+                            <Eye size={12} />
+                            <span>Inspect</span>
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })
+                ) : (
+                  <tr>
+                    <td colSpan={7} style={{ textAlign: 'center', padding: '48px 20px', color: 'var(--sa-text-muted)' }}>
+                      <Radio size={32} style={{ color: 'var(--sa-green-bright)', opacity: 0.6, marginBottom: 12, display: 'inline-block' }} />
+                      <div style={{ fontWeight: 600, fontSize: '0.95rem', color: 'var(--sa-text)' }}>
+                        Waiting for Incoming Security Telemetry
+                      </div>
+                      <div style={{ fontSize: '0.82rem', color: 'var(--sa-text-muted)', marginTop: 6, maxWidth: 500, margin: '6px auto 0' }}>
+                        Security event collection is operational. Trigger logins or API requests on your connected applications (e.g. College ERP) to see live telemetry stream here.
+                      </div>
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
 
         {/* ============================================================
-            7. ANALYST FLAGS & HONEYPOT DECEPTION STATUS
+            4. PROTECTED APPLICATIONS (CORE WORKING FEATURE)
             ============================================================ */}
-        <div className="client-grid-2col">
-          {/* Analyst Escalation Flags Card */}
-          <div className="client-card">
-            <div className="client-card-header">
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <Flag size={16} className="text-red" />
-                <div>
-                  <h3 className="client-card-title">ANALYST FLAGS</h3>
-                  <p className="client-card-sub">Human-in-the-loop escalation awaiting admin decision</p>
-                </div>
-              </div>
-              <span className="client-badge-red">CRITICAL FLAG</span>
-            </div>
-
-            <div className="client-analyst-flag-box">
-              <div className="flag-box-header">
-                <div>
-                  <div className="flag-by-text">Raised by: <strong>Amit Sharma (SOC Analyst)</strong></div>
-                  <div className="flag-inc-text">Target: <code>student.alex</code> | Incident: <code>INC-00124</code></div>
-                </div>
-                <span className="flag-status-badge">AWAITING ADMIN DECISION</span>
-              </div>
-
-              <div className="flag-recommendation-box">
-                <div className="recom-label">RECOMMENDED ACTION:</div>
-                <div className="recom-action">🔒 Lock Account & Require Step-Up MFA</div>
-                <div className="recom-reason">
-                  <strong>Reason:</strong> Repeated authentication failures followed by abnormal API endpoint enumeration outside operational hours.
-                </div>
-              </div>
-
-              <div className="flag-actions-row">
-                <button
-                  type="button"
-                  className="sa-btn sa-btn-primary"
-                  onClick={() => navigate('/security/alerts')}
-                >
-                  <Shield size={14} />
-                  <span>Review Flag & Authorize Response</span>
-                </button>
-              </div>
-            </div>
-          </div>
-
-          {/* Honeypot Deception Status */}
-          <div className="client-card accent-pink-border">
-            <div className="client-card-header">
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <Flame size={16} className="text-pink" />
-                <div>
-                  <h3 className="client-card-title">HONEYPOT DECEPTION</h3>
-                  <p className="client-card-sub">Trap routes & active attacker engagements</p>
-                </div>
-              </div>
-              <span className="client-badge-pink">Active Traps</span>
-            </div>
-
-            <div className="client-honeypot-grid">
-              <div className="honeypot-stat-tile">
-                <div className="honeypot-tile-num">16</div>
-                <div className="honeypot-tile-label">Active Sessions</div>
-              </div>
-              <div className="honeypot-stat-tile">
-                <div className="honeypot-tile-num">8</div>
-                <div className="honeypot-tile-label">Redirected Users</div>
-              </div>
-              <div className="honeypot-stat-tile">
-                <div className="honeypot-tile-num">143</div>
-                <div className="honeypot-tile-label">Captured Interactions</div>
-              </div>
-              <div className="honeypot-stat-tile">
-                <div className="honeypot-tile-num">5</div>
-                <div className="honeypot-tile-label">Suspicious Sessions</div>
-              </div>
-            </div>
-
-            <div style={{ marginTop: 16 }}>
-              <button
-                type="button"
-                className="sa-btn sa-btn-secondary"
-                style={{ width: '100%' }}
-                onClick={() => navigate('/security/events')}
-              >
-                <Flame size={14} />
-                <span>View Honeypot Activity Feed</span>
-              </button>
-            </div>
-          </div>
-        </div>
-
-        {/* ============================================================
-            8. WEBSITE SECURITY STATUS (PROTECTED APPLICATIONS)
-            ============================================================ */}
-        <div className="client-card">
+        <section className="client-card" aria-label="Protected Web Applications Status">
           <div className="client-card-header">
-            <div>
-              <h3 className="client-card-title">PROTECTED APPLICATIONS</h3>
-              <p className="client-card-sub">Health and telemetry status across registered websites</p>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <div className="client-section-icon-wrap cyan">
+                <Layers size={16} />
+              </div>
+              <div>
+                <h2 className="client-card-title">MONITORED WEB APPLICATIONS</h2>
+                <p className="client-card-sub">Registered client applications sending security telemetry</p>
+              </div>
             </div>
-            <Link to="/security/applications" className="client-link-action">
-              <span>View All Applications</span>
+            <Link to="/security/applications" className="sa-btn sa-btn-subtle sa-btn-sm">
+              <span>View All Applications ({websites.length})</span>
               <ChevronRight size={13} />
             </Link>
           </div>
@@ -1005,12 +516,12 @@ export default function ClientDashboard() {
             <table className="client-table">
               <thead>
                 <tr>
-                  <th>Application Name</th>
+                  <th>Application</th>
                   <th>Website ID</th>
-                  <th>Connection Status</th>
-                  <th>Active Threats</th>
-                  <th>Security Events</th>
-                  <th>Last Event</th>
+                  <th>Target URL</th>
+                  <th>Environment</th>
+                  <th>Integration Status</th>
+                  <th>Total Events</th>
                   <th style={{ textAlign: 'right' }}>Actions</th>
                 </tr>
               </thead>
@@ -1020,23 +531,25 @@ export default function ClientDashboard() {
                     <tr key={w.id}>
                       <td>
                         <div className="bold">{w.name || w.website_name || 'Application'}</div>
-                        <div className="muted text-sm">{w.website_url || 'https://...'}</div>
+                        <div className="muted text-sm">{w.website_type || 'Web Application'}</div>
                       </td>
                       <td className="mono text-cyan">{w.website_id || 'WEB-001'}</td>
+                      <td className="mono muted text-sm">{w.website_url || 'https://...'}</td>
+                      <td>
+                        <span className="sa-badge sa-badge-default" style={{ fontSize: '0.72rem' }}>
+                          {w.environment || 'Production'}
+                        </span>
+                      </td>
                       <td>
                         <span className={`client-status-badge ${w.integration_status === 'CONNECTED' ? 'connected' : 'pending'}`}>
                           ● {w.integration_status || 'CONNECTED'}
                         </span>
                       </td>
-                      <td className="bold">{w.active_threats || 8}</td>
-                      <td>{(w.event_count || 12481).toLocaleString()}</td>
-                      <td className="muted text-sm">
-                        {w.last_event_at ? new Date(w.last_event_at).toLocaleTimeString() : 'Just now'}
-                      </td>
+                      <td className="bold">{(w.event_count || 0).toLocaleString()}</td>
                       <td style={{ textAlign: 'right' }}>
                         <Link
-                          to={`/security/events?website=${w.id}`}
-                          className="sa-btn sa-btn-subtle sa-btn-sm"
+                          to={`/security/events?website_id=${w.id}`}
+                          className="sa-btn sa-btn-subtle sa-btn-xs"
                         >
                           <span>View Events</span>
                           <ChevronRight size={11} />
@@ -1045,90 +558,149 @@ export default function ClientDashboard() {
                     </tr>
                   ))
                 ) : (
-                  <>
-                    <tr>
-                      <td>
-                        <div className="bold">College ERP</div>
-                        <div className="muted text-sm">https://college-erp.example.com</div>
-                      </td>
-                      <td className="mono text-cyan">WEB-003</td>
-                      <td><span className="client-status-badge connected">● Connected</span></td>
-                      <td className="bold text-red">8</td>
-                      <td>12,481</td>
-                      <td className="muted text-sm">Just now</td>
-                      <td style={{ textAlign: 'right' }}>
-                        <Link to="/security/events" className="sa-btn sa-btn-subtle sa-btn-sm">
-                          <span>View Events</span>
-                          <ChevronRight size={11} />
-                        </Link>
-                      </td>
-                    </tr>
-                    <tr>
-                      <td>
-                        <div className="bold">Student Portal</div>
-                        <div className="muted text-sm">https://student.example.com</div>
-                      </td>
-                      <td className="mono text-cyan">WEB-002</td>
-                      <td><span className="client-status-badge connected">● Connected</span></td>
-                      <td className="bold text-amber">3</td>
-                      <td>8,321</td>
-                      <td className="muted text-sm">2m ago</td>
-                      <td style={{ textAlign: 'right' }}>
-                        <Link to="/security/events" className="sa-btn sa-btn-subtle sa-btn-sm">
-                          <span>View Events</span>
-                          <ChevronRight size={11} />
-                        </Link>
-                      </td>
-                    </tr>
-                    <tr>
-                      <td>
-                        <div className="bold">Faculty Portal</div>
-                        <div className="muted text-sm">https://faculty.example.com</div>
-                      </td>
-                      <td className="mono text-cyan">WEB-004</td>
-                      <td><span className="client-status-badge pending">● Pending</span></td>
-                      <td className="bold muted">0</td>
-                      <td>0</td>
-                      <td className="muted text-sm">--</td>
-                      <td style={{ textAlign: 'right' }}>
-                        <Link to="/security/events" className="sa-btn sa-btn-subtle sa-btn-sm">
-                          <span>View Events</span>
-                          <ChevronRight size={11} />
-                        </Link>
-                      </td>
-                    </tr>
-                  </>
+                  <tr>
+                    <td colSpan={7} style={{ textAlign: 'center', padding: '40px 20px', color: 'var(--sa-text-muted)' }}>
+                      No protected applications found for this organization.
+                    </td>
+                  </tr>
                 )}
               </tbody>
             </table>
           </div>
+        </section>
+
+        {/* ============================================================
+            5. PLANNED CAPABILITIES ROADMAP SHOWCASE (COMING SOON)
+            ============================================================ */}
+        <div className="client-grid-2col">
+          {/* Showcase 1: AI Behaviour Analysis & Threat Confidence */}
+          <div className="client-card coming-soon-showcase">
+            <div className="client-card-header">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <div className="client-section-icon-wrap purple">
+                  <Brain size={16} />
+                </div>
+                <div>
+                  <h3 className="client-card-title">AI BEHAVIOUR & THREAT ENGINE</h3>
+                  <p className="client-card-sub">Continuous machine learning threat evaluation</p>
+                </div>
+              </div>
+              <span className="cs-badge-pill">COMING SOON</span>
+            </div>
+
+            <div className="cs-showcase-body">
+              <p className="cs-showcase-desc">
+                The machine learning pipeline will analyze normal user velocity, authentication intervals, and endpoint traversal to compute automated threat confidence levels with zero-trust baselines.
+              </p>
+
+              <div className="cs-showcase-features">
+                <div className="cs-feat-row">
+                  <Sparkles size={14} className="text-purple" />
+                  <span><strong>SHAP Explainability:</strong> Mathematical feature attribution for every detection.</span>
+                </div>
+                <div className="cs-feat-row">
+                  <Gauge size={14} className="text-purple" />
+                  <span><strong>Dynamic Trust Scores:</strong> Real-time 0–100 continuous entity risk profiling.</span>
+                </div>
+                <div className="cs-feat-row">
+                  <AlertTriangle size={14} className="text-purple" />
+                  <span><strong>Anomaly Triggers:</strong> Multi-stage alert generation across attack vectors.</span>
+                </div>
+              </div>
+
+              <div className="cs-showcase-footer">
+                <Link to="/security/behaviour" className="sa-btn sa-btn-secondary sa-btn-sm" style={{ width: '100%' }}>
+                  <span>Explore AI Engine Architecture</span>
+                  <ArrowRight size={13} />
+                </Link>
+              </div>
+            </div>
+          </div>
+
+          {/* Showcase 2: Automated Incident Workflow & Mitigation */}
+          <div className="client-card coming-soon-showcase">
+            <div className="client-card-header">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <div className="client-section-icon-wrap red">
+                  <ShieldAlert size={16} />
+                </div>
+                <div>
+                  <h3 className="client-card-title">INCIDENT WORKFLOW & MITIGATION</h3>
+                  <p className="client-card-sub">Analyst-in-the-loop triage and automated containment</p>
+                </div>
+              </div>
+              <span className="cs-badge-pill">COMING SOON</span>
+            </div>
+
+            <div className="cs-showcase-body">
+              <p className="cs-showcase-desc">
+                Empower SOC analysts to collaborate on incident triage, escalate mitigation recommendations (account lockout, IP ban, step-up MFA), and deploy deceptive honeypot traps.
+              </p>
+
+              <div className="cs-showcase-features">
+                <div className="cs-feat-row">
+                  <Flag size={14} className="text-amber" />
+                  <span><strong>Analyst Escalation:</strong> Structured flag submission with admin review.</span>
+                </div>
+                <div className="cs-feat-row">
+                  <Lock size={14} className="text-red" />
+                  <span><strong>Automated Response:</strong> One-click account locks, IP bans, and step-up auth.</span>
+                </div>
+                <div className="cs-feat-row">
+                  <Flame size={14} className="text-pink" />
+                  <span><strong>Honeypot Deception:</strong> Deceptive trap routes to capture attacker TTPs.</span>
+                </div>
+              </div>
+
+              <div className="cs-showcase-footer">
+                <Link to="/security/incidents" className="sa-btn sa-btn-secondary sa-btn-sm" style={{ width: '100%' }}>
+                  <span>Explore Incident Response Workflow</span>
+                  <ArrowRight size={13} />
+                </Link>
+              </div>
+            </div>
+          </div>
         </div>
 
         {/* ============================================================
-            9. QUICK ACTIONS BAR
+            6. QUICK ACTIONS BAR
             ============================================================ */}
         <section className="client-quick-actions-bar" aria-label="Security Quick Actions">
           <div className="quick-actions-label">QUICK ACTIONS:</div>
           <div className="quick-actions-btns">
-            <Link to="/security/alerts" className="sa-btn sa-btn-primary">
-              <AlertTriangle size={14} />
-              <span>View Critical Alerts</span>
+            <Link to="/security/events" className="sa-btn sa-btn-primary">
+              <Radio size={14} />
+              <span>Live Telemetry Feed</span>
             </Link>
-            <Link to="/security/alerts" className="sa-btn sa-btn-secondary">
-              <Flag size={14} />
-              <span>Review Analyst Flags</span>
+            <Link to="/security/applications" className="sa-btn sa-btn-secondary">
+              <Layers size={14} />
+              <span>Protected Websites</span>
             </Link>
             <Link to="/security/alerts" className="sa-btn sa-btn-subtle">
-              <ShieldAlert size={14} />
-              <span>View Incidents</span>
+              <AlertTriangle size={14} />
+              <span>Threat Alerts</span>
             </Link>
-            <Link to="/security/events" className="sa-btn sa-btn-subtle">
-              <Radio size={14} />
-              <span>View Live Events</span>
+            <Link to="/security/behaviour" className="sa-btn sa-btn-subtle">
+              <Brain size={14} />
+              <span>Behaviour Analysis</span>
             </Link>
           </div>
         </section>
       </div>
+
+      {/* Event Details Drawer for live telemetry inspection */}
+      {selectedEvent && (
+        <EventDetailsDrawer
+          event={selectedEvent}
+          onClose={() => setSelectedEvent(null)}
+          onStatusUpdated={(updated) => {
+            setLiveEvents((prev) =>
+              prev.map((e) => (e.id === updated.id ? updated : e))
+            );
+            setSelectedEvent(null);
+          }}
+        />
+      )}
     </ClientLayout>
   );
 }

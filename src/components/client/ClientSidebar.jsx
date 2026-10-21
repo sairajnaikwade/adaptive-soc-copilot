@@ -2,23 +2,28 @@ import React from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard,
-  AlertTriangle,
-  ShieldAlert,
   Radio,
   Layers,
-  Users,
-  GitCommit,
+  AlertTriangle,
+  ShieldAlert,
   Gauge,
   Brain,
+  Sparkles,
+  Users,
+  GitCommit,
   Flame,
   Flag,
+  Ban,
+  Shield,
   MessageSquareCheck,
   FileText,
+  Bell,
+  Sliders,
   UserCheck,
   LogOut,
 } from 'lucide-react';
 import logoImg from '../../assets/images/soc-copilot-logo.png';
-import { getSessionUser, clearSession } from '../../services/authApi';
+import { getSessionUser, logoutRequest } from '../../services/authApi';
 
 export default function ClientSidebar({ collapsed }) {
   const location = useLocation();
@@ -34,39 +39,44 @@ export default function ClientSidebar({ collapsed }) {
       title: 'SECURITY OPERATIONS',
       items: [
         { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard, exact: true },
-        { to: '/security/alerts', label: 'Alerts', icon: AlertTriangle },
-        { to: '/security/incidents', label: 'Incidents', icon: ShieldAlert },
         { to: '/security/events', label: 'Live Events', icon: Radio },
         { to: '/security/applications', label: 'Websites', icon: Layers },
+        { to: '/security/alerts', label: 'Threat Alerts', icon: AlertTriangle },
+        { to: '/security/incidents', label: 'Incidents', icon: ShieldAlert },
       ],
     },
     {
-      title: 'INVESTIGATION',
+      title: 'AI & THREAT INTELLIGENCE',
       items: [
-        { to: '/security/users', label: 'Users / Entities', icon: Users },
-        { to: '/security/timeline', label: 'Attack Timeline', icon: GitCommit },
-        { to: '/security/trust-scores', label: 'Trust Scores', icon: Gauge },
         { to: '/security/behaviour', label: 'Behaviour Analysis', icon: Brain },
-        { to: '/security/honeypot', label: 'Honeypot', icon: Flame },
+        { to: '/security/trust-scores', label: 'Trust Scores', icon: Gauge },
+        { to: '/security/explainability', label: 'SHAP Explainability', icon: Sparkles, comingSoon: true },
+        { to: '/security/users', label: 'Entity Profiles', icon: Users, comingSoon: true },
+        { to: '/security/timeline', label: 'Attack Timeline', icon: GitCommit, comingSoon: true },
+        { to: '/security/honeypot', label: 'Honeypot Deception', icon: Flame, comingSoon: true },
       ],
     },
     {
-      title: 'COLLABORATION',
+      title: 'COLLABORATION & MITIGATION',
       items: [
         { to: '/security/analyst-flags', label: 'Analyst Flags', icon: Flag },
-        { to: '/security/feedback', label: 'Feedback', icon: MessageSquareCheck },
+        { to: '/security/blocked-entities', label: 'Blocked Entities', icon: Ban },
+        { to: '/security/response-actions', label: 'Automated Response', icon: Shield, comingSoon: true },
+        { to: '/security/feedback', label: 'Model Evaluation', icon: MessageSquareCheck, comingSoon: true },
       ],
     },
     {
-      title: 'REPORTING',
+      title: 'REPORTS & GOVERNANCE',
       items: [
-        { to: '/security/reports', label: 'Reports', icon: FileText },
+        { to: '/security/reports', label: 'Security Reports', icon: FileText, comingSoon: true },
+        { to: '/security/notifications', label: 'Threat Notifications', icon: Bell, comingSoon: true },
+        { to: '/security/policies', label: 'Policy Automation', icon: Sliders, comingSoon: true },
       ],
     },
   ];
 
-  function handleLogout() {
-    clearSession();
+  async function handleLogout() {
+    await logoutRequest();
     navigate('/client/login');
   }
 
@@ -123,13 +133,22 @@ export default function ClientSidebar({ collapsed }) {
                 <Link
                   key={item.to}
                   to={item.to}
-                  className={`client-nav-item ${active ? 'active' : ''}`}
-                  title={collapsed ? item.label : undefined}
+                  className={`client-nav-item ${active ? 'active' : ''} ${item.comingSoon ? 'coming-soon-nav' : ''}`}
+                  title={collapsed ? `${item.label}${item.comingSoon ? ' (Coming Soon)' : ''}` : undefined}
                 >
-                  <span className="sa-nav-icon">
-                    <Icon size={16} strokeWidth={2} />
+                  <span className={`sa-nav-icon ${item.comingSoon ? 'muted-nav-icon' : ''}`}>
+                    <Icon size={16} strokeWidth={item.comingSoon ? 1.75 : 2} />
                   </span>
-                  {!collapsed && <span className="sa-nav-label">{item.label}</span>}
+                  {!collapsed && (
+                    <span className="sa-nav-label-wrap">
+                      <span className={`sa-nav-label ${item.comingSoon ? 'muted-nav-label' : ''}`}>
+                        {item.label}
+                      </span>
+                      {item.comingSoon && (
+                        <span className="client-nav-soon-badge">SOON</span>
+                      )}
+                    </span>
+                  )}
                   {active && <span className="sa-nav-active-pip" />}
                 </Link>
               );

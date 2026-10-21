@@ -32,13 +32,18 @@ import PlatformHealthPage     from './pages/superadmin/PlatformHealthPage';
 import ManagementActivityPage from './pages/superadmin/ManagementActivityPage';
 
 // ---- Client pages & guards ----
-import RequireClientAuth   from './components/client/RequireClientAuth';
-import ClientDashboard     from './pages/client/ClientDashboard';
-import SecurityEventsPage  from './pages/client/SecurityEventsPage';
-import ThreatAlertsPage    from './pages/client/ThreatAlertsPage';
-import ProtectedAppsPage   from './pages/client/ProtectedAppsPage';
+import RequireClientAuth       from './components/client/RequireClientAuth';
+import ClientDashboard         from './pages/client/ClientDashboard';
+import SecurityEventsPage      from './pages/client/SecurityEventsPage';
+import ProtectedAppsPage       from './pages/client/ProtectedAppsPage';
+import ThreatAlertsPage        from './pages/client/ThreatAlertsPage';
+import AnalystFlagsPage        from './pages/client/AnalystFlagsPage';
+import BehaviourAnalysisPage   from './pages/client/BehaviourAnalysisPage';
+import TrustScoresPage         from './pages/client/TrustScoresPage';
+import BlockedEntitiesPage     from './pages/client/BlockedEntitiesPage';
 import IncidentInvestigationPage from './pages/client/IncidentInvestigationPage';
-import AnalystFlagsPage    from './pages/client/AnalystFlagsPage';
+import IncidentsListPage         from './pages/client/IncidentsListPage';
+import ComingSoonPage            from './pages/client/ComingSoonPage';
 
 export default function App() {
   return (
@@ -61,6 +66,7 @@ export default function App() {
             Client Organization (Admin & Analyst) protected area
             RequireClientAuth checks session token + ADMIN/ANALYST role.
             ============================================================ */}
+        {/* Core Working Feature 1: Client Security Dashboard */}
         <Route
           path="/dashboard"
           element={
@@ -77,6 +83,8 @@ export default function App() {
             </RequireClientAuth>
           }
         />
+
+        {/* Core Working Feature 2: Live Security Events Collection & Inspection */}
         <Route
           path="/security/events"
           element={
@@ -85,22 +93,8 @@ export default function App() {
             </RequireClientAuth>
           }
         />
-        <Route
-          path="/security/alerts"
-          element={
-            <RequireClientAuth>
-              <ThreatAlertsPage />
-            </RequireClientAuth>
-          }
-        />
-        <Route
-          path="/security/incidents"
-          element={
-            <RequireClientAuth>
-              <ThreatAlertsPage />
-            </RequireClientAuth>
-          }
-        />
+
+        {/* Core Working Feature 3: Protected Applications & Integration Status */}
         <Route
           path="/security/applications"
           element={
@@ -109,56 +103,31 @@ export default function App() {
             </RequireClientAuth>
           }
         />
+
+        {/* ============================================================
+            Client Admin & Analyst Modules
+            ============================================================ */}
+        {/* Threat Alerts: Actionable Detection Bursts */}
         <Route
-          path="/security/users"
-          element={
-            <RequireClientAuth>
-              <SecurityEventsPage />
-            </RequireClientAuth>
-          }
-        />
-        <Route
-          path="/security/timeline"
-          element={
-            <RequireClientAuth>
-              <SecurityEventsPage />
-            </RequireClientAuth>
-          }
-        />
-        <Route
-          path="/security/trust-scores"
+          path="/security/alerts"
           element={
             <RequireClientAuth>
               <ThreatAlertsPage />
             </RequireClientAuth>
           }
         />
+
+        {/* Incident Management & Investigation */}
         <Route
-          path="/security/behaviour"
+          path="/security/incidents"
           element={
             <RequireClientAuth>
-              <ThreatAlertsPage />
+              <IncidentsListPage />
             </RequireClientAuth>
           }
         />
         <Route
-          path="/security/honeypot"
-          element={
-            <RequireClientAuth>
-              <SecurityEventsPage />
-            </RequireClientAuth>
-          }
-        />
-        <Route
-          path="/security/investigate/:id"
-          element={
-            <RequireClientAuth>
-              <IncidentInvestigationPage />
-            </RequireClientAuth>
-          }
-        />
-        <Route
-          path="/security/investigate"
+          path="/security/incidents/:id"
           element={
             <RequireClientAuth>
               <IncidentInvestigationPage />
@@ -174,34 +143,158 @@ export default function App() {
           }
         />
         <Route
-          path="/security/feedback"
+          path="/security/investigate"
           element={
             <RequireClientAuth>
-              <ThreatAlertsPage />
+              <Navigate to="/security/incidents" replace />
             </RequireClientAuth>
           }
         />
         <Route
-          path="/security/reports"
+          path="/security/investigate/:id"
           element={
             <RequireClientAuth>
-              <ProtectedAppsPage />
+              <IncidentInvestigationPage />
             </RequireClientAuth>
           }
         />
+
+        {/* AI Behaviour Analysis */}
+        <Route
+          path="/security/behaviour"
+          element={
+            <RequireClientAuth>
+              <BehaviourAnalysisPage />
+            </RequireClientAuth>
+          }
+        />
+
+        {/* Dynamic Trust Scores */}
+        <Route
+          path="/security/trust-scores"
+          element={
+            <RequireClientAuth>
+              <TrustScoresPage />
+            </RequireClientAuth>
+          }
+        />
+
+        {/* SHAP Explainable AI */}
+        <Route
+          path="/security/explainability"
+          element={
+            <RequireClientAuth>
+              <ComingSoonPage moduleKey="/security/explainability" />
+            </RequireClientAuth>
+          }
+        />
+
+        {/* Entity Risk Profiling */}
+        <Route
+          path="/security/users"
+          element={
+            <RequireClientAuth>
+              <ComingSoonPage moduleKey="/security/users" />
+            </RequireClientAuth>
+          }
+        />
+
+        {/* Attack Timeline */}
+        <Route
+          path="/security/timeline"
+          element={
+            <RequireClientAuth>
+              <ComingSoonPage moduleKey="/security/timeline" />
+            </RequireClientAuth>
+          }
+        />
+
+        {/* Honeypot Deception */}
+        <Route
+          path="/security/honeypot"
+          element={
+            <RequireClientAuth>
+              <ComingSoonPage moduleKey="/security/honeypot" />
+            </RequireClientAuth>
+          }
+        />
+
+        {/* Analyst Flags Escalation */}
+        <Route
+          path="/security/analyst-flags"
+          element={
+            <RequireClientAuth>
+              <AnalystFlagsPage />
+            </RequireClientAuth>
+          }
+        />
+
+        {/* Blocked Entities & Mitigation Management */}
+        <Route
+          path="/security/blocked-entities"
+          element={
+            <RequireClientAuth>
+              <BlockedEntitiesPage />
+            </RequireClientAuth>
+          }
+        />
+
+        {/* Automated Response & Containment */}
+        <Route
+          path="/security/response-actions"
+          element={
+            <RequireClientAuth>
+              <BlockedEntitiesPage />
+            </RequireClientAuth>
+          }
+        />
+
+        {/* Model Feedback Loop */}
+        <Route
+          path="/security/feedback"
+          element={
+            <RequireClientAuth>
+              <ComingSoonPage moduleKey="/security/feedback" />
+            </RequireClientAuth>
+          }
+        />
+
+        {/* Security Reports */}
+        <Route
+          path="/security/reports"
+          element={
+            <RequireClientAuth>
+              <ComingSoonPage moduleKey="/security/reports" />
+            </RequireClientAuth>
+          }
+        />
+
+        {/* Threat Notifications */}
+        <Route
+          path="/security/notifications"
+          element={
+            <RequireClientAuth>
+              <ComingSoonPage moduleKey="/security/notifications" />
+            </RequireClientAuth>
+          }
+        />
+
+        {/* Security Policies */}
+        <Route
+          path="/security/policies"
+          element={
+            <RequireClientAuth>
+              <ComingSoonPage moduleKey="/security/policies" />
+            </RequireClientAuth>
+          }
+        />
+
+        {/* Team / Audit logs fallbacks */}
         <Route
           path="/security/team"
           element={
             <RequireClientAuth>
               <ProtectedAppsPage />
-            </RequireClientAuth>
-          }
-        />
-        <Route
-          path="/security/notifications"
-          element={
-            <RequireClientAuth>
-              <ThreatAlertsPage />
             </RequireClientAuth>
           }
         />
@@ -307,10 +400,18 @@ export default function App() {
           path="/super-admin/integrations"
           element={<RequireSuperAdmin><IntegrationsPage /></RequireSuperAdmin>}
         />
+        {/* ── Platform Settings & Aliases ────────────────────────── */}
         <Route
           path="/super-admin/platform-settings"
           element={<RequireSuperAdmin><PlatformSettingsPage /></RequireSuperAdmin>}
         />
+        <Route path="/super-admin/settings" element={<Navigate to="/super-admin/platform-settings" replace />} />
+        <Route path="/super-admin/admin-settings" element={<Navigate to="/super-admin/platform-settings" replace />} />
+        <Route path="/admin/settings" element={<RequireSuperAdmin><PlatformSettingsPage /></RequireSuperAdmin>} />
+        <Route path="/settings" element={<RequireSuperAdmin><PlatformSettingsPage /></RequireSuperAdmin>} />
+        <Route path="/admin" element={<Navigate to="/super-admin" replace />} />
+
+        {/* ── Email & Platform Health ─────────────────────────── */}
         <Route
           path="/super-admin/email-notifications"
           element={<RequireSuperAdmin><EmailNotificationsPage /></RequireSuperAdmin>}
@@ -319,9 +420,6 @@ export default function App() {
           path="/super-admin/platform-health"
           element={<RequireSuperAdmin><PlatformHealthPage /></RequireSuperAdmin>}
         />
-
-        {/* Legacy /super-admin/settings redirect → platform-settings */}
-        <Route path="/super-admin/settings" element={<Navigate to="/super-admin" replace />} />
 
         {/* ── Audit ───────────────────────────────────────────── */}
         <Route

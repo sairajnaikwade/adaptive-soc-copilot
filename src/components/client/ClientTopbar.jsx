@@ -13,6 +13,7 @@ import {
   ChevronDown,
 } from 'lucide-react';
 import { getSessionUser } from '../../services/authApi';
+import { subscribeToConnectionStatus } from '../../services/realtimeClient';
 
 export default function ClientTopbar({
   pageTitle = 'Security Command Center',
@@ -28,6 +29,15 @@ export default function ClientTopbar({
   const user = getSessionUser() || { name: 'Admin', role: 'ADMIN' };
   const isAnalyst = user.role === 'ANALYST';
   const roleTitle = isAnalyst ? 'SOC Security Analyst' : 'Security Administrator';
+
+  const [streamStatus, setStreamStatus] = useState('CONNECTING');
+
+  useEffect(() => {
+    const unsub = subscribeToConnectionStatus((status) => {
+      setStreamStatus(status);
+    });
+    return unsub;
+  }, []);
 
   // Listen for Ctrl+K keyboard shortcut to focus search input
   useEffect(() => {
@@ -91,11 +101,40 @@ export default function ClientTopbar({
           <ChevronDown size={12} className="client-website-selector-arrow" />
         </div>
 
-        {/* Live Ingestion Indicator */}
-        <div className="client-telemetry-badge" title="Live event stream active">
-          <span className="client-telemetry-dot" />
+        {/* Live 24/7 Security Telemetry Stream Indicator */}
+        <div
+          className={`client-telemetry-badge status-${(streamStatus || 'LIVE').toLowerCase()}`}
+          title={`24/7 Real-Time SOC Stream: ${streamStatus}`}
+        >
+          <span
+            className="client-telemetry-dot"
+            style={{
+              background:
+                streamStatus === 'LIVE'
+                  ? '#00E676'
+                  : streamStatus === 'CONNECTING'
+                  ? '#16B8FF'
+                  : streamStatus === 'RECONNECTING'
+                  ? '#FFB020'
+                  : '#FF3D4F',
+              boxShadow:
+                streamStatus === 'LIVE'
+                  ? '0 0 8px #00E676'
+                  : streamStatus === 'RECONNECTING'
+                  ? '0 0 8px #FFB020'
+                  : 'none',
+            }}
+          />
           <Radio size={12} className="client-telemetry-icon" />
-          <span className="client-telemetry-text">LIVE INGESTION</span>
+          <span className="client-telemetry-text">
+            {streamStatus === 'LIVE'
+              ? 'LIVE'
+              : streamStatus === 'CONNECTING'
+              ? 'CONNECTING...'
+              : streamStatus === 'RECONNECTING'
+              ? 'RECONNECTING...'
+              : 'OFFLINE'}
+          </span>
         </div>
 
         {/* Notifications Icon Button */}

@@ -4,22 +4,27 @@ import {
   Shield, ShieldAlert, AlertTriangle, Activity, Clock, Globe, User, Terminal,
   FileText, Flag, CheckCircle2, Lock, ArrowLeft, Info, Layers, Eye, Flame,
   Send, X, ChevronRight, Gauge, Brain, Sparkles, GitCommit, Ban, ShieldOff,
+  UserCheck, CornerDownRight, Check,
 } from 'lucide-react';
 import ClientLayout from '../../components/client/ClientLayout';
 import { getSessionUser } from '../../services/authApi';
 import {
+  fetchIncidentById,
   fetchSecurityEventById,
   fetchEventTimeline,
   fetchInvestigationNotes,
   addInvestigationNote,
+  updateIncident,
   updateEventStatus,
   submitAnalystFlag,
+  blockEntity,
 } from '../../services/securityApi';
+import { subscribeToRealtimeEvent } from '../../services/realtimeClient';
 
 function formatTime(t) {
   if (!t) return '--';
   const d = new Date(t);
-  return isNaN(d.getTime()) ? t : `${d.toLocaleDateString()} ${d.toLocaleTimeString()}`;
+  return isNaN(d.getTime()) ? String(t) : `${d.toLocaleDateString()} ${d.toLocaleTimeString()}`;
 }
 
 function formatRelative(t) {
@@ -33,34 +38,13 @@ function formatRelative(t) {
   return d.toLocaleDateString();
 }
 
-// Simulated SHAP feature values (will come from ML pipeline later)
-function getShapFeatures(event) {
-  const type = (event.event_type || '').toUpperCase();
-  const isFail = type.includes('FAIL') || event.result === 'FAILURE';
-  return [
-    { name: 'Failed Login Frequency', value: isFail ? 0.82 : 0.15, color: '#EF4444' },
-    { name: 'Login Time Anomaly', value: isFail ? 0.68 : 0.22, color: '#F59E0B' },
-    { name: 'IP Behaviour Score', value: 0.55, color: '#06B6D4' },
-    { name: 'Session Pattern', value: 0.42, color: '#8B5CF6' },
-    { name: 'Request Frequency', value: isFail ? 0.71 : 0.18, color: '#EC4899' },
-    { name: 'Geo-Location Risk', value: 0.38, color: '#22C55E' },
-  ];
-}
-
-// Simulated trust score factors
-function getTrustFactors(event) {
-  const isFail = event.result === 'FAILURE';
-  return {
-    score: isFail ? 18 : 72,
-    factors: [
-      { name: 'Authentication Behaviour', val: isFail ? -25 : -5 },
-      { name: 'Request Pattern', val: isFail ? -18 : -3 },
-      { name: 'New IP Address', val: -12 },
-      { name: 'Session Behaviour', val: isFail ? -10 : -2 },
-      { name: 'Historical Behaviour', val: +8 },
-    ],
-  };
-}
+const STATUS_CONFIG = {
+  OPEN: { bg: 'rgba(255, 61, 79, 0.15)', color: '#FF3D4F', label: 'OPEN' },
+  INVESTIGATING: { bg: 'rgba(22, 184, 255, 0.15)', color: '#16B8FF', label: 'INVESTIGATING' },
+  CONTAINED: { bg: 'rgba(255, 176, 32, 0.15)', color: '#FFB020', label: 'CONTAINED' },
+  RESOLVED: { bg: 'rgba(0, 230, 118, 0.15)', color: '#00FF88', label: 'RESOLVED' },
+  FALSE_POSITIVE: { bg: 'rgba(160, 181, 170, 0.15)', color: '#A0B5AA', label: 'FALSE POSITIVE' },
+};
 
 export default function IncidentInvestigationPage() {
   const { id } = useParams();
@@ -69,196 +53,276 @@ export default function IncidentInvestigationPage() {
   const isAdmin = user.role === 'ADMIN';
   const isAnalyst = user.role === 'ANALYST';
 
-  const [event, setEvent] = useState(null);
+  const [incident, setIncident] = useState(null);
   const [timeline, setTimeline] = useState([]);
+  const [flags, setFlags] = useState([]);
   const [notes, setNotes] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [noteText, setNoteText] = useState('');
   const [submittingNote, setSubmittingNote] = useState(false);
-  const [showFlagModal, setShowFlagModal] = useState(false);
-  const [flagForm, setFlagForm] = useState({
-    reason: '',
-    recommendation: 'LOCK_ACCOUNT',
-    evidence: '',
-    severity: 'CRITICAL',
-  });
-  const [flagSubmitting, setFlagSubmitting] = useState(false);
+  const [showBlockIpModal, setShowBlockIpModal] = useState(false);
+  const [blockReason, setBlockReason] = useState('');
+  const [blockDuration, setBlockDuration] = useState('24');
+  const [ipBlocking, setIpBlocking] = useState(false);
   const [actionMsg, setActionMsg] = useState(null);
   const [statusUpdating, setStatusUpdating] = useState(false);
+  const [resolutionNotes, setResolutionNotes] = useState('');
+  const [showResolveModal, setShowResolveModal] = useState(false);
 
-  const loadEventData = useCallback(async () => {
+  // Load incident details, associated timeline, flags, and notes
+  const loadIncidentData = useCallback(async () => {
+    if (!id) {
+      setError('No incident identifier provided.');
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setError(null);
+
     try {
+      // 1. Try fetching full incident record
+      const incRes = await fetchIncidentById(id);
+      if (incRes.ok && incRes.data?.success && incRes.data.incident) {
+        setIncident(incRes.data.incident);
+        setTimeline(incRes.data.events || []);
+        setFlags(incRes.data.flags || []);
+        setNotes(incRes.data.notes || []);
+        setLoading(false);
+        return;
+      }
+
+      // 2. Fallback: query as single security event
       const [evRes, tlRes, notesRes] = await Promise.all([
         fetchSecurityEventById(id),
         fetchEventTimeline(id),
         fetchInvestigationNotes(id),
       ]);
-      if (evRes.ok && evRes.data.success) {
-        setEvent(evRes.data.event);
+
+      if (evRes.ok && evRes.data?.success && evRes.data.event) {
+        const ev = evRes.data.event;
+        setIncident({
+          id: ev.id,
+          incident_id: `INC-${String(ev.event_id || ev.id).slice(-4).toUpperCase()}`,
+          title: `Security Anomaly Case — ${ev.user_id || ev.ip_address || 'Entity'}`,
+          description: ev.metadata?.reason || `Forensic investigation case for ${ev.event_type}.`,
+          severity: ev.severity || 'HIGH',
+          status: ev.status === 'RESOLVED' ? 'RESOLVED' : (ev.status === 'FLAGGED' ? 'INVESTIGATING' : 'OPEN'),
+          risk_score: ev.risk_score || 75,
+          threat_confidence: ev.threat_confidence || 80,
+          target_user: ev.user_id,
+          source_ip: ev.ip_address,
+          website_id: ev.website_id,
+          website_name: ev.website_name || 'Protected App',
+          created_at: ev.timestamp,
+          updated_at: ev.timestamp,
+        });
+        setTimeline(tlRes.ok && tlRes.data?.success ? tlRes.data.timeline || [] : [ev]);
+        setNotes(notesRes.ok && notesRes.data?.success ? notesRes.data.notes || [] : []);
       } else {
-        setError(evRes.data?.error || 'Event not found.');
+        setError(incRes.data?.error || evRes.data?.error || 'The requested incident record could not be located.');
       }
-      if (tlRes.ok && tlRes.data.success) {
-        setTimeline(tlRes.data.timeline || []);
-      }
-      if (notesRes.ok && notesRes.data.success) {
-        setNotes(notesRes.data.notes || []);
-      }
-    } catch (err) {
-      setError('Failed to load event data.');
+    } catch {
+      setError('Network error loading incident investigation data.');
     } finally {
       setLoading(false);
     }
   }, [id]);
 
   useEffect(() => {
-    loadEventData();
-  }, [loadEventData]);
+    loadIncidentData();
+  }, [loadIncidentData]);
+
+  // Real-time updates
+  useEffect(() => {
+    const unsub = subscribeToRealtimeEvent('SECURITY_EVENT', () => {
+      loadIncidentData();
+    });
+    return unsub;
+  }, [loadIncidentData]);
 
   async function handleAddNote() {
     if (!noteText.trim()) return;
     setSubmittingNote(true);
     try {
-      const res = await addInvestigationNote(id, noteText.trim());
-      if (res.ok && res.data.success) {
+      const res = await addInvestigationNote(incident?.id || id, noteText.trim());
+      if (res.ok && res.data?.success) {
         setNotes((prev) => [...prev, { ...res.data.note, author_name: user.name, author_role: user.role }]);
         setNoteText('');
+        setActionMsg({ type: 'success', text: 'Investigation note added.' });
+      } else {
+        setActionMsg({ type: 'error', text: res.data?.error || 'Failed to add note.' });
       }
-    } catch { /* silent */ } finally {
+    } catch {
+      setActionMsg({ type: 'error', text: 'Network error adding note.' });
+    } finally {
       setSubmittingNote(false);
     }
   }
 
-  async function handleStatusChange(newStatus) {
+  async function handleStatusUpdate(newStatus) {
     setStatusUpdating(true);
     setActionMsg(null);
     try {
-      const res = await updateEventStatus(id, newStatus);
-      if (res.ok && res.data.success) {
-        setEvent((prev) => ({ ...prev, status: newStatus }));
-        setActionMsg({ type: 'success', text: `Status updated to ${newStatus}.` });
+      const res = await updateIncident(incident?.id || id, {
+        status: newStatus,
+        resolution_notes: resolutionNotes.trim() || undefined,
+        admin_decision: newStatus === 'RESOLVED' ? 'ADMIN_RESOLVED' : (newStatus === 'CONTAINED' ? 'ADMIN_CONTAINED' : undefined),
+      });
+
+      if (res.ok && res.data?.success) {
+        setIncident((prev) => ({ ...prev, ...res.data.incident, status: newStatus }));
+        setShowResolveModal(false);
+        setActionMsg({ type: 'success', text: `Incident status transitioned to ${newStatus}.` });
       } else {
-        setActionMsg({ type: 'error', text: res.data?.error || 'Failed to update.' });
+        setActionMsg({ type: 'error', text: res.data?.error || 'Failed to update status.' });
       }
     } catch {
-      setActionMsg({ type: 'error', text: 'Network error.' });
+      setActionMsg({ type: 'error', text: 'Network error updating incident.' });
     } finally {
       setStatusUpdating(false);
     }
   }
 
-  async function handleFlagSubmit() {
-    if (!flagForm.reason.trim()) return;
-    setFlagSubmitting(true);
+  async function handleBlockIpSubmit() {
+    if (!incident?.source_ip) return;
+    if (!blockReason.trim()) {
+      setActionMsg({ type: 'error', text: 'Please provide a justification for blocking this IP.' });
+      return;
+    }
+    setIpBlocking(true);
     try {
-      const res = await submitAnalystFlag({
-        event_id: event.id,
-        severity: flagForm.severity,
-        reason: flagForm.reason,
-        recommendation: flagForm.recommendation,
-        evidence: flagForm.evidence,
+      const isPerm = blockDuration === 'PERMANENT';
+      const res = await blockEntity({
+        target_type: 'IP',
+        target_value: incident.source_ip,
+        website_id: incident.website_id || 'ALL',
+        reason: blockReason.trim(),
+        incident_ref: incident.incident_id || incident.id,
+        duration_hours: isPerm ? null : Number(blockDuration),
+        is_permanent: isPerm,
       });
-      if (res.ok && res.data.success) {
-        setShowFlagModal(false);
-        setEvent((prev) => ({ ...prev, status: 'FLAGGED' }));
-        setActionMsg({ type: 'success', text: `Flag submitted (${res.data.flag.incident_ref}). Awaiting admin review.` });
-        setFlagForm({ reason: '', recommendation: 'LOCK_ACCOUNT', evidence: '', severity: 'CRITICAL' });
+
+      if (res.ok && res.data?.success) {
+        setShowBlockIpModal(false);
+        setBlockReason('');
+        setActionMsg({ type: 'success', text: `Source IP ${incident.source_ip} restricted across tenant applications.` });
       } else {
-        setActionMsg({ type: 'error', text: res.data?.error || 'Flag submission failed.' });
+        setActionMsg({ type: 'error', text: res.data?.error || 'Failed to execute IP restriction.' });
       }
     } catch {
-      setActionMsg({ type: 'error', text: 'Network error submitting flag.' });
+      setActionMsg({ type: 'error', text: 'Network error authorizing IP block.' });
     } finally {
-      setFlagSubmitting(false);
+      setIpBlocking(false);
     }
   }
 
-  const metadata = event ? (typeof event.metadata === 'string' ? JSON.parse(event.metadata || '{}') : (event.metadata || {})) : {};
-  const reason = event ? (metadata.reason || event.reason || (event.result === 'FAILURE' ? 'INVALID_CREDENTIALS' : null)) : null;
-  const shapFeatures = event ? getShapFeatures(event) : [];
-  const trust = event ? getTrustFactors(event) : { score: 50, factors: [] };
-  const threatConfidence = event ? (event.result === 'FAILURE' ? 94 : 32) : 0;
-
   if (loading) {
     return (
-      <ClientLayout pageTitle="Investigation">
-        <div className="inv-loading-state">
-          <Activity size={28} className="sa-spin" />
-          <span>Loading forensic data...</span>
+      <ClientLayout pageTitle="Incident Investigation">
+        <div className="inv-loading-state" style={{ textAlign: 'center', padding: '60px 20px', color: 'var(--sa-text-muted)' }}>
+          <Activity size={32} className="sa-spin" style={{ marginBottom: 12, display: 'inline-block' }} />
+          <div>Loading incident case forensic records...</div>
         </div>
       </ClientLayout>
     );
   }
 
-  if (error || !event) {
+  if (error || !incident) {
     return (
-      <ClientLayout pageTitle="Investigation">
-        <div className="inv-error-state">
-          <ShieldAlert size={32} />
-          <h3>Event Not Found</h3>
-          <p>{error || 'The requested security event could not be loaded.'}</p>
-          <button className="sa-btn sa-btn-primary" onClick={() => navigate('/security/events')}>
-            <ArrowLeft size={14} /> <span>Back to Events</span>
+      <ClientLayout pageTitle="Incident Investigation">
+        <div className="inv-error-state" style={{ textAlign: 'center', padding: '60px 20px', color: 'var(--sa-text)' }}>
+          <ShieldAlert size={40} style={{ color: '#FF3D4F', marginBottom: 12 }} />
+          <h3 style={{ fontSize: '1.2rem', marginBottom: 6 }}>Incident Case Not Found</h3>
+          <p style={{ color: 'var(--sa-text-muted)', maxWidth: 450, margin: '0 auto 20px' }}>
+            {error || 'The requested incident investigation record could not be loaded or access is restricted.'}
+          </p>
+          <button className="sa-btn sa-btn-primary" onClick={() => navigate('/security/incidents')}>
+            <ArrowLeft size={14} /> <span>Back to Incidents List</span>
           </button>
         </div>
       </ClientLayout>
     );
   }
 
+  const statusBadge = STATUS_CONFIG[incident.status] || STATUS_CONFIG.OPEN;
+  const primaryEvent = timeline.length > 0 ? timeline[0] : {};
+  let metadata = {};
+  try {
+    if (typeof primaryEvent.metadata === 'string') {
+      metadata = JSON.parse(primaryEvent.metadata || '{}');
+    } else if (primaryEvent.metadata && typeof primaryEvent.metadata === 'object') {
+      metadata = primaryEvent.metadata;
+    }
+  } catch {
+    metadata = {};
+  }
+
+  const rawRules = metadata?.detectionRules || metadata?.threatIntelligence?.triggeredRules;
+  const triggeredRules = Array.isArray(rawRules) ? rawRules : [];
+
   return (
     <ClientLayout pageTitle="Incident Investigation">
       <div className="inv-page">
-        {/* ── Breadcrumb + Back ── */}
+        {/* Breadcrumb Header */}
         <div className="inv-breadcrumb">
-          <Link to="/security/events" className="inv-back-link">
+          <Link to="/security/incidents" className="inv-back-link">
             <ArrowLeft size={14} />
-            <span>Security Events</span>
+            <span>All Incidents</span>
           </Link>
           <ChevronRight size={12} className="inv-bc-sep" />
-          <span className="inv-bc-current">Investigation</span>
+          <span className="inv-bc-current">Investigation Case</span>
           <ChevronRight size={12} className="inv-bc-sep" />
-          <span className="inv-bc-id">{event.event_id || event.id}</span>
+          <span className="inv-bc-id" style={{ color: 'var(--sa-green-bright)', fontWeight: 700 }}>
+            {incident.incident_id || incident.id}
+          </span>
         </div>
 
-        {/* ── Header Card ── */}
+        {/* Incident Case Header Card */}
         <div className="inv-header-card">
           <div className="inv-header-left">
             <div className="inv-header-badges">
-              <span className={`sec-event-badge ${
-                event.event_type === 'LOGIN_FAILURE' ? 'type-login-failure' :
-                event.event_type === 'LOGIN_SUCCESS' ? 'type-login-success' : 'type-generic'
-              }`}>{event.event_type}</span>
-              <span className={`sec-severity-badge sev-${(event.severity || 'low').toLowerCase()}`}>
-                {event.severity || 'LOW'}
+              <span className={`sec-severity-badge sev-${(incident.severity || 'high').toLowerCase()}`}>
+                {incident.severity || 'HIGH'}
               </span>
-              <span className={`sec-status-badge st-${(event.status || 'new').toLowerCase()}`}>
-                {event.status || 'NEW'}
+              <span style={{
+                fontSize: '0.72rem',
+                fontWeight: 700,
+                padding: '2px 8px',
+                borderRadius: 4,
+                background: statusBadge.bg,
+                color: statusBadge.color,
+                border: `1px solid ${statusBadge.color}`,
+              }}>
+                {statusBadge.label}
+              </span>
+              <span style={{ fontSize: '0.75rem', color: 'var(--sa-text-muted)' }}>
+                Opened {formatTime(incident.created_at)}
               </span>
             </div>
-            <h1 className="inv-header-title">Incident Investigation</h1>
+            <h1 className="inv-header-title">{incident.title}</h1>
             <div className="inv-header-meta">
-              <span><User size={13} /> {event.user_id || 'unknown'}</span>
-              <span><Globe size={13} /> {event.website_name || event.website_id}</span>
-              <span><Clock size={13} /> {formatTime(event.timestamp)}</span>
-              <span><Layers size={13} /> {event.ip_address || '--'}</span>
+              <span><User size={13} /> Target: <strong>{incident.target_user || 'Unknown'}</strong></span>
+              <span><Globe size={13} /> App: <strong>{incident.website_name || incident.website_id}</strong></span>
+              <span><Layers size={13} /> Source IP: <strong>{incident.source_ip || 'Not captured'}</strong></span>
+              <span><Activity size={13} /> Evidence: <strong>{timeline.length} events</strong></span>
             </div>
           </div>
           <div className="inv-header-right">
             <div className="inv-trust-mini">
-              <div className="inv-trust-num">{trust.score}</div>
-              <div className="inv-trust-label">Trust<br/>Score</div>
+              <div className="inv-trust-num" style={{ color: (incident.risk_score || 75) >= 70 ? '#FF3D4F' : '#FFB020' }}>
+                {incident.risk_score || 75}
+              </div>
+              <div className="inv-trust-label">Risk<br/>Score</div>
             </div>
             <div className="inv-confidence-mini">
-              <div className="inv-confidence-num">{threatConfidence}%</div>
+              <div className="inv-confidence-num">{incident.threat_confidence || 80}%</div>
               <div className="inv-confidence-label">Threat<br/>Confidence</div>
             </div>
           </div>
         </div>
 
-        {/* ── Action Message ── */}
+        {/* Action / Alert Message */}
         {actionMsg && (
           <div className={`inv-action-msg ${actionMsg.type}`}>
             {actionMsg.type === 'success' ? <CheckCircle2 size={15} /> : <AlertTriangle size={15} />}
@@ -267,227 +331,158 @@ export default function IncidentInvestigationPage() {
           </div>
         )}
 
-        {/* ── Failure Reason Callout ── */}
-        {reason && (
-          <div className="inv-callout danger">
-            <ShieldAlert size={16} />
-            <div>
-              <div className="inv-callout-title">Security Anomaly / Failure Reason</div>
-              <div className="inv-callout-val">{reason}</div>
-              {event.event_type === 'LOGIN_FAILURE' && (
-                <div className="inv-callout-sub">A failed authentication event was ingested from the client application.</div>
-              )}
+        {/* Case Narrative / Description */}
+        <div className="inv-callout danger" style={{ background: 'rgba(255, 61, 79, 0.06)', borderColor: 'rgba(255, 61, 79, 0.35)', marginBottom: 20 }}>
+          <ShieldAlert size={18} style={{ color: '#FF4D5E' }} />
+          <div>
+            <div className="inv-callout-title" style={{ color: '#FFD2D7' }}>Case Assessment & Executive Summary</div>
+            <div className="inv-callout-val" style={{ color: 'var(--sa-text)', fontSize: '0.9rem', fontWeight: 500 }}>
+              {incident.description}
             </div>
-          </div>
-        )}
-
-        {/* ── Analyst Flag Info (if flagged) ── */}
-        {(event.flag_reason || event.status === 'FLAGGED') && (
-          <div className="inv-callout amber">
-            <Flag size={16} />
-            <div>
-              <div className="inv-callout-title">Analyst Flag & Triage Note</div>
-              <div className="inv-callout-val">&ldquo;{event.flag_reason || 'Flagged for investigation.'}&rdquo;</div>
-              <div className="inv-callout-sub">
-                Flagged by: <strong>{event.flagged_by_name || 'SOC Analyst'}</strong>
-                {event.flagged_at && ` on ${formatTime(event.flagged_at)}`}
+            {incident.resolution_notes && (
+              <div style={{ marginTop: 8, padding: '8px 12px', background: 'rgba(0, 0, 0, 0.4)', borderRadius: 4, borderLeft: '3px solid #00FF88' }}>
+                <strong style={{ color: '#00FF88', fontSize: '0.78rem' }}>Admin Resolution Note:</strong>
+                <div style={{ color: 'var(--sa-text)', fontSize: '0.82rem', marginTop: 2 }}>{incident.resolution_notes}</div>
               </div>
-            </div>
+            )}
           </div>
-        )}
+        </div>
 
-        {/* ── Main Grid: 2 columns ── */}
+        {/* Dual Column Layout */}
         <div className="inv-main-grid">
-          {/* Left Column */}
+          {/* Left Column: Forensic Evidence Timeline & Triggered Rules */}
           <div className="inv-col-left">
-            {/* Event Details */}
-            <div className="inv-section-card">
-              <div className="inv-section-title"><Layers size={15} /> Event Details</div>
-              <div className="inv-props-grid">
-                <div className="inv-prop"><span className="inv-prop-label">Event Type</span><span className="inv-prop-val mono">{event.event_type}</span></div>
-                <div className="inv-prop"><span className="inv-prop-label">Website</span><span className="inv-prop-val">{event.website_name || event.website_id}</span></div>
-                <div className="inv-prop"><span className="inv-prop-label">User</span><span className="inv-prop-val mono">{event.user_id || '--'}</span></div>
-                <div className="inv-prop"><span className="inv-prop-label">Claimed Role</span><span className="inv-prop-val">{event.role || '--'}</span></div>
-                <div className="inv-prop"><span className="inv-prop-label">Endpoint</span><span className="inv-prop-val mono">{event.endpoint || '--'}</span></div>
-                <div className="inv-prop"><span className="inv-prop-label">Method</span><span className="inv-prop-val"><span className="sec-method-badge">{event.method || 'POST'}</span></span></div>
-                <div className="inv-prop"><span className="inv-prop-label">Result</span><span className="inv-prop-val"><span className={`sec-result-badge ${event.result === 'FAILURE' ? 'res-failure' : 'res-success'}`}>{event.result}</span></span></div>
-                <div className="inv-prop"><span className="inv-prop-label">Timestamp</span><span className="inv-prop-val">{formatTime(event.timestamp)}</span></div>
-                <div className="inv-prop"><span className="inv-prop-label">IP Address</span><span className="inv-prop-val mono">{event.ip_address || '--'}</span></div>
-                <div className="inv-prop"><span className="inv-prop-label">Resource Type</span><span className="inv-prop-val">{event.resource_type || '--'}</span></div>
-              </div>
-              {event.user_agent && (
-                <div className="inv-prop full-width" style={{ marginTop: 12 }}>
-                  <span className="inv-prop-label">User Agent</span>
-                  <span className="inv-prop-val mono" style={{ fontSize: '0.75rem', color: 'var(--sa-text-sub)' }}>{event.user_agent}</span>
+            {/* Deterministic Rule Detection Box */}
+            {triggeredRules.length > 0 && (
+              <div className="inv-section-card" style={{ borderColor: 'rgba(255, 61, 79, 0.35)' }}>
+                <div className="inv-section-title" style={{ color: '#FF4D5E' }}>
+                  <Flame size={15} /> Triggered Detection Rules ({triggeredRules.length})
                 </div>
-              )}
-            </div>
-
-            {/* Attack Timeline */}
-            <div className="inv-section-card">
-              <div className="inv-section-title"><GitCommit size={15} /> Attack Timeline</div>
-              {timeline.length > 0 ? (
-                <div className="inv-timeline">
-                  {timeline.map((tl, i) => (
-                    <div key={tl.id || i} className={`inv-tl-entry ${tl.id === event.id ? 'current' : ''}`}>
-                      <div className={`inv-tl-dot ${tl.result === 'FAILURE' ? 'fail' : 'success'}`} />
-                      <div className="inv-tl-content">
-                        <div className="inv-tl-row">
-                          <span className="inv-tl-time">{new Date(tl.timestamp).toLocaleTimeString()}</span>
-                          <span className={`inv-tl-type ${tl.result === 'FAILURE' ? 'fail' : 'success'}`}>{tl.event_type}</span>
-                          <span className={`inv-tl-severity sev-${(tl.severity || 'low').toLowerCase()}`}>{tl.severity}</span>
-                        </div>
-                        <div className="inv-tl-meta">
-                          {tl.user_id && <span>User: {tl.user_id}</span>}
-                          {tl.endpoint && <span>{tl.method} {tl.endpoint}</span>}
-                        </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  {triggeredRules.map((rule, rIdx) => (
+                    <div key={rIdx} style={{ background: 'rgba(1, 5, 6, 0.7)', padding: '10px 12px', borderRadius: 6, border: '1px solid rgba(255, 61, 79, 0.2)' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                        <span style={{ fontWeight: 700, color: '#FFD2D7', fontSize: '0.86rem' }}>
+                          {rule.ruleName || rule.ruleId}
+                        </span>
+                        <span className={`sec-severity-badge sev-${(rule.severity || 'high').toLowerCase()}`}>
+                          {rule.severity || 'HIGH'}
+                        </span>
+                      </div>
+                      <div style={{ fontSize: '0.8rem', color: 'var(--sa-text-sub)' }}>
+                        {rule.description}
                       </div>
                     </div>
                   ))}
                 </div>
+              </div>
+            )}
+
+            {/* Correlated Security Events (Chronological Timeline) */}
+            <div className="inv-section-card">
+              <div className="inv-section-title"><GitCommit size={15} /> Correlated Evidence Timeline ({timeline.length})</div>
+              {timeline.length > 0 ? (
+                <div className="inv-timeline">
+                  {timeline.map((tl, i) => {
+                    const tlTime = tl.timestamp ? new Date(tl.timestamp) : null;
+                    const formattedTlTime = tlTime && !isNaN(tlTime.getTime()) ? tlTime.toLocaleTimeString() : '--';
+                    const tlFail = tl.result === 'FAILURE' || (tl.event_type || '').includes('FAIL');
+                    return (
+                      <div key={tl.id || i} className="inv-tl-entry">
+                        <div className={`inv-tl-dot ${tlFail ? 'fail' : 'success'}`} />
+                        <div className="inv-tl-content">
+                          <div className="inv-tl-row">
+                            <span className="inv-tl-time">{formattedTlTime}</span>
+                            <span className={`inv-tl-type ${tlFail ? 'fail' : 'success'}`}>{tl.event_type || 'EVENT'}</span>
+                            <span className={`sec-severity-badge sev-${(tl.severity || 'low').toLowerCase()}`}>{tl.severity || 'LOW'}</span>
+                          </div>
+                          <div className="inv-tl-meta">
+                            {tl.user_id && <span>User: {tl.user_id}</span>}
+                            {tl.endpoint && <span>{tl.method || 'POST'} {tl.endpoint}</span>}
+                            {tl.ip_address && <span>IP: {tl.ip_address}</span>}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
               ) : (
                 <div className="inv-empty-state">
                   <GitCommit size={20} />
-                  <span>No related events found in the ±1 hour window.</span>
+                  <span>No related events recorded.</span>
                 </div>
               )}
             </div>
 
-            {/* Behaviour Analysis */}
+            {/* Sanitized Telemetry View */}
             <div className="inv-section-card">
-              <div className="inv-section-title"><Brain size={15} /> Behaviour Analysis</div>
-              <div className="inv-behaviour-list">
-                {event.result === 'FAILURE' ? (
-                  <>
-                    <div className="inv-behaviour-item danger">
-                      <AlertTriangle size={14} />
-                      <span>Multiple failed authentication attempts detected from the same user identity.</span>
-                    </div>
-                    <div className="inv-behaviour-item warning">
-                      <Activity size={14} />
-                      <span>Unusual login pattern detected — frequency exceeds historical baseline.</span>
-                    </div>
-                    <div className="inv-behaviour-item warning">
-                      <Globe size={14} />
-                      <span>Login attempt from unrecognized IP address and new geolocation.</span>
-                    </div>
-                    <div className="inv-behaviour-item info">
-                      <Clock size={14} />
-                      <span>Activity recorded outside normal operating hours for this user.</span>
-                    </div>
-                  </>
-                ) : (
-                  <>
-                    <div className="inv-behaviour-item success">
-                      <CheckCircle2 size={14} />
-                      <span>Login completed successfully from known device.</span>
-                    </div>
-                    <div className="inv-behaviour-item info">
-                      <Activity size={14} />
-                      <span>Session behaviour within normal parameters.</span>
-                    </div>
-                  </>
-                )}
-              </div>
-            </div>
-
-            {/* Sanitized Telemetry JSON */}
-            <div className="inv-section-card">
-              <div className="inv-section-title"><Terminal size={15} /> Sanitized Telemetry</div>
+              <div className="inv-section-title"><Terminal size={15} /> Primary Event Telemetry</div>
               <pre className="inv-json-viewer">
                 {JSON.stringify({
-                  event_id: event.event_id,
-                  website_id: event.website_id,
-                  event_type: event.event_type,
-                  timestamp: event.timestamp,
-                  user_id: event.user_id,
-                  role: event.role,
-                  endpoint: event.endpoint,
-                  method: event.method,
-                  result: event.result,
-                  severity: event.severity,
-                  ip_address: event.ip_address,
+                  incident_id: incident.incident_id,
+                  website_id: incident.website_id,
+                  target_user: incident.target_user,
+                  source_ip: incident.source_ip,
+                  severity: incident.severity,
+                  status: incident.status,
+                  event_count: timeline.length,
+                  first_seen: incident.created_at,
+                  last_seen: incident.updated_at,
                   metadata: metadata,
                 }, null, 2)}
               </pre>
             </div>
           </div>
 
-          {/* Right Column */}
+          {/* Right Column: Linked Analyst Flags, Investigation Notes, and Response Actions */}
           <div className="inv-col-right">
-            {/* Trust Score */}
+            {/* Linked Analyst Escalation Flags */}
             <div className="inv-section-card">
-              <div className="inv-section-title"><Gauge size={15} /> Trust Score</div>
-              <div className="inv-trust-body">
-                <div className="inv-trust-hero">
-                  <span className={`inv-trust-big ${trust.score <= 30 ? 'critical' : trust.score <= 65 ? 'elevated' : 'trusted'}`}>
-                    {trust.score}
-                  </span>
-                  <span className="inv-trust-den">/ 100</span>
-                </div>
-                <div className="inv-trust-gauge-track">
-                  <div
-                    className={`inv-trust-gauge-fill ${trust.score <= 30 ? 'critical' : trust.score <= 65 ? 'elevated' : 'trusted'}`}
-                    style={{ width: `${trust.score}%` }}
-                  />
-                </div>
-                <div className="inv-trust-zones">
-                  <span>Critical (0-30)</span>
-                  <span>Elevated (31-65)</span>
-                  <span>Trusted (66-100)</span>
-                </div>
-                <div className="inv-trust-factors">
-                  {trust.factors.map((f, i) => (
-                    <div key={i} className="inv-factor-row">
-                      <span className="inv-factor-name">{f.name}</span>
-                      <span className={`inv-factor-val ${f.val < 0 ? 'negative' : 'positive'}`}>
-                        {f.val > 0 ? '+' : ''}{f.val}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </div>
-
-            {/* Threat Confidence (SHAP) */}
-            <div className="inv-section-card">
-              <div className="inv-section-title"><Sparkles size={15} /> Threat Confidence (SHAP)</div>
-              <div className="inv-confidence-body">
-                <div className="inv-confidence-hero">
-                  <span className={`inv-confidence-big ${threatConfidence >= 70 ? 'high' : threatConfidence >= 40 ? 'medium' : 'low'}`}>
-                    {threatConfidence}%
-                  </span>
-                  <span className="inv-confidence-status">
-                    {threatConfidence >= 70 ? 'HIGH CONFIDENCE' : threatConfidence >= 40 ? 'MODERATE' : 'LOW CONFIDENCE'}
-                  </span>
-                </div>
-                <div className="inv-shap-bars">
-                  {shapFeatures.map((f, i) => (
-                    <div key={i} className="inv-shap-row">
-                      <span className="inv-shap-name">{f.name}</span>
-                      <div className="inv-shap-track">
-                        <div
-                          className="inv-shap-fill"
-                          style={{ width: `${Math.round(f.value * 100)}%`, background: f.color }}
-                        />
+              <div className="inv-section-title"><Flag size={15} /> Associated Analyst Flags ({flags.length})</div>
+              {flags.length > 0 ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  {flags.map((fl) => (
+                    <div key={fl.id} style={{ background: 'rgba(4, 15, 9, 0.8)', border: '1px solid rgba(255, 176, 32, 0.25)', borderRadius: 6, padding: '10px 12px' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                        <span style={{ fontWeight: 600, color: '#FFB020', fontSize: '0.82rem' }}>
+                          Flag: {fl.incident_ref || 'INC'}
+                        </span>
+                        <span style={{ fontSize: '0.7rem', padding: '1px 6px', borderRadius: 3, background: 'rgba(255, 176, 32, 0.15)', color: '#FFB020' }}>
+                          {fl.status}
+                        </span>
                       </div>
-                      <span className="inv-shap-val">{(f.value * 100).toFixed(0)}%</span>
+                      <div style={{ fontSize: '0.8rem', color: 'var(--sa-text)', fontStyle: 'italic', marginBottom: 6 }}>
+                        "{fl.reason}"
+                      </div>
+                      <div style={{ fontSize: '0.74rem', color: 'var(--sa-text-muted)' }}>
+                        Raised by: <strong style={{ color: 'var(--sa-text)' }}>{fl.raised_by_name || 'SOC Analyst'}</strong> · {formatRelative(fl.created_at)}
+                      </div>
+                      {fl.admin_notes && (
+                        <div style={{ marginTop: 6, fontSize: '0.74rem', color: '#16B8FF' }}>
+                          Admin Review: {fl.admin_notes}
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>
-              </div>
+              ) : (
+                <div className="inv-empty-state small">
+                  <Flag size={16} />
+                  <span>No analyst flags linked to this case yet.</span>
+                </div>
+              )}
             </div>
 
-            {/* Investigation Notes */}
+            {/* Investigation Notes Feed */}
             <div className="inv-section-card">
-              <div className="inv-section-title"><FileText size={15} /> Investigation Notes</div>
+              <div className="inv-section-title"><FileText size={15} /> Investigation Notes ({notes.length})</div>
               <div className="inv-notes-list">
                 {notes.length > 0 ? (
                   notes.map((n, i) => (
                     <div key={n.id || i} className="inv-note-item">
                       <div className="inv-note-header">
                         <div className="inv-note-avatar">
-                          {(n.author_name || 'U').charAt(0).toUpperCase()}
+                          {String(n.author_name || 'U').charAt(0).toUpperCase()}
                         </div>
                         <div>
                           <div className="inv-note-author">{n.author_name || 'User'}</div>
@@ -501,14 +496,14 @@ export default function IncidentInvestigationPage() {
                 ) : (
                   <div className="inv-empty-state small">
                     <FileText size={16} />
-                    <span>No investigation notes yet.</span>
+                    <span>No investigation notes yet. Contribute findings below.</span>
                   </div>
                 )}
               </div>
               <div className="inv-note-compose">
                 <textarea
                   className="inv-note-textarea"
-                  placeholder="Add investigation note..."
+                  placeholder="Record forensic observation, containment action, or root-cause notes..."
                   value={noteText}
                   onChange={(e) => setNoteText(e.target.value)}
                   rows={2}
@@ -519,211 +514,160 @@ export default function IncidentInvestigationPage() {
                   disabled={submittingNote || !noteText.trim()}
                 >
                   <Send size={13} />
-                  <span>{submittingNote ? 'Adding...' : 'Add Note'}</span>
+                  <span>{submittingNote ? 'Posting...' : 'Add Note'}</span>
                 </button>
               </div>
             </div>
 
-            {/* ── ACTIONS ── Role-Dependent ── */}
+            {/* Security Response & Case Management Actions */}
             <div className="inv-section-card inv-actions-card">
-              <div className="inv-section-title"><Shield size={15} /> Security Response Actions</div>
-
-              <div className="inv-role-notice">
-                <Info size={14} />
-                <span>
-                  {isAdmin
-                    ? 'Admin Mode: You are authorized to execute mitigation actions.'
-                    : 'Analyst Mode: Flag incidents for Client Admin review.'}
-                </span>
-              </div>
-
-              <div className="inv-actions-grid">
-                {/* Investigate (both roles) */}
-                {event.status === 'NEW' && (
-                  <button
-                    className="inv-action-btn investigate"
-                    onClick={() => handleStatusChange('INVESTIGATING')}
-                    disabled={statusUpdating}
-                  >
-                    <Eye size={16} />
-                    <span>Mark Investigating</span>
-                  </button>
+              <div className="inv-section-title"><Shield size={15} /> Case Management & Mitigation</div>
+              <div className="inv-actions-body">
+                {isAnalyst && (
+                  <div>
+                    <p className="inv-actions-desc">
+                      As a SOC Analyst, transition this incident to active investigation or escalate findings to Client Admin.
+                    </p>
+                    {incident.status === 'OPEN' && (
+                      <button
+                        className="sa-btn sa-btn-primary"
+                        style={{ width: '100%', marginBottom: 8 }}
+                        onClick={() => handleStatusUpdate('INVESTIGATING')}
+                        disabled={statusUpdating}
+                      >
+                        <Activity size={14} />
+                        <span>Begin Active Investigation</span>
+                      </button>
+                    )}
+                  </div>
                 )}
 
-                {/* Admin: Resolve */}
-                {isAdmin && event.status !== 'RESOLVED' && (
-                  <button
-                    className="inv-action-btn resolve"
-                    onClick={() => handleStatusChange('RESOLVED')}
-                    disabled={statusUpdating}
-                  >
-                    <CheckCircle2 size={16} />
-                    <span>Mark Resolved</span>
-                  </button>
-                )}
+                {isAdmin && (
+                  <div>
+                    <p className="inv-actions-desc">
+                      As a Client Admin, authorize network containment or resolve this incident case.
+                    </p>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                      {incident.source_ip && (
+                        <button
+                          className="sa-btn sa-btn-danger"
+                          style={{ width: '100%' }}
+                          onClick={() => {
+                            setBlockReason(`Containment for incident ${incident.incident_id} (${incident.title})`);
+                            setShowBlockIpModal(true);
+                          }}
+                        >
+                          <Ban size={14} />
+                          <span>Block Source IP ({incident.source_ip})</span>
+                        </button>
+                      )}
 
-                {/* Security Response Actions */}
-                <button
-                  className={`inv-action-btn block ${isAnalyst ? 'disabled-action' : ''}`}
-                  disabled={isAnalyst || statusUpdating}
-                  title={isAnalyst ? 'Admin authorization required' : 'Block this user'}
-                >
-                  <Ban size={16} />
-                  <span>Block User</span>
-                  {isAnalyst && <span className="inv-action-lock-icon"><Lock size={10} /></span>}
-                </button>
-
-                <button
-                  className={`inv-action-btn lock ${isAnalyst ? 'disabled-action' : ''}`}
-                  disabled={isAnalyst || statusUpdating}
-                  title={isAnalyst ? 'Admin authorization required' : 'Lock user account'}
-                >
-                  <Lock size={16} />
-                  <span>Lock Account</span>
-                  {isAnalyst && <span className="inv-action-lock-icon"><Lock size={10} /></span>}
-                </button>
-
-                <button
-                  className={`inv-action-btn restrict ${isAnalyst ? 'disabled-action' : ''}`}
-                  disabled={isAnalyst || statusUpdating}
-                  title={isAnalyst ? 'Admin authorization required' : 'Restrict access'}
-                >
-                  <ShieldOff size={16} />
-                  <span>Restrict Access</span>
-                  {isAnalyst && <span className="inv-action-lock-icon"><Lock size={10} /></span>}
-                </button>
-
-                <button
-                  className={`inv-action-btn honeypot ${isAnalyst ? 'disabled-action' : ''}`}
-                  disabled={isAnalyst || statusUpdating}
-                  title={isAnalyst ? 'Admin authorization required' : 'Redirect to honeypot trap'}
-                >
-                  <Flame size={16} />
-                  <span>Redirect to Honeypot</span>
-                  {isAnalyst && <span className="inv-action-lock-icon"><Lock size={10} /></span>}
-                </button>
-
-                {/* Analyst: Flag to Admin */}
-                {event.status !== 'FLAGGED' && (
-                  <button
-                    className="inv-action-btn flag-action"
-                    onClick={() => setShowFlagModal(true)}
-                    disabled={statusUpdating}
-                  >
-                    <Flag size={16} />
-                    <span>🚩 Flag to Admin</span>
-                  </button>
-                )}
-
-                {event.status === 'FLAGGED' && (
-                  <div className="inv-flagged-status">
-                    <Flag size={14} />
-                    <span>Flag submitted — Awaiting Admin decision</span>
+                      {incident.status !== 'RESOLVED' && (
+                        <button
+                          className="sa-btn sa-btn-primary"
+                          style={{ width: '100%' }}
+                          onClick={() => setShowResolveModal(true)}
+                        >
+                          <CheckCircle2 size={14} />
+                          <span>Resolve Incident Case</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
                 )}
               </div>
             </div>
           </div>
         </div>
+      </div>
 
-        {/* ── FLAG MODAL ── */}
-        {showFlagModal && (
-          <div className="sec-modal-backdrop" onClick={() => setShowFlagModal(false)}>
-            <div className="sec-modal-card inv-flag-modal" onClick={(e) => e.stopPropagation()}>
-              <div className="sec-modal-header">
-                <h3 className="sec-modal-title">
-                  <Flag size={16} style={{ color: '#FFB020' }} />
-                  Flag Incident for Admin Review
-                </h3>
-                <button className="sec-drawer-close" onClick={() => setShowFlagModal(false)}>
-                  <X size={16} />
-                </button>
-              </div>
-
-              <div className="sec-modal-body">
-                <div className="inv-flag-context">
-                  <div className="inv-flag-ctx-row">
-                    <span>Event:</span>
-                    <span className="mono">{event.event_id || event.id}</span>
-                  </div>
-                  <div className="inv-flag-ctx-row">
-                    <span>Type:</span>
-                    <span>{event.event_type}</span>
-                  </div>
-                  <div className="inv-flag-ctx-row">
-                    <span>User:</span>
-                    <span className="mono">{event.user_id || '--'}</span>
-                  </div>
-                </div>
-
-                <div className="inv-flag-field">
-                  <label>Severity</label>
-                  <select
-                    value={flagForm.severity}
-                    onChange={(e) => setFlagForm((f) => ({ ...f, severity: e.target.value }))}
-                  >
-                    <option value="CRITICAL">CRITICAL</option>
-                    <option value="HIGH">HIGH</option>
-                    <option value="MEDIUM">MEDIUM</option>
-                  </select>
-                </div>
-
-                <div className="inv-flag-field">
-                  <label>Reason *</label>
-                  <textarea
-                    placeholder="Describe why this incident requires admin attention..."
-                    value={flagForm.reason}
-                    onChange={(e) => setFlagForm((f) => ({ ...f, reason: e.target.value }))}
-                    rows={3}
-                  />
-                </div>
-
-                <div className="inv-flag-field">
-                  <label>Recommended Action</label>
-                  <select
-                    value={flagForm.recommendation}
-                    onChange={(e) => setFlagForm((f) => ({ ...f, recommendation: e.target.value }))}
-                  >
-                    <option value="BLOCK_USER">Block User</option>
-                    <option value="LOCK_ACCOUNT">Lock Account</option>
-                    <option value="RESTRICT_ACCESS">Restrict Access</option>
-                    <option value="REDIRECT_HONEYPOT">Redirect to Honeypot</option>
-                    <option value="CONTINUE_MONITORING">Continue Monitoring</option>
-                  </select>
-                </div>
-
-                <div className="inv-flag-field">
-                  <label>Evidence / Supporting Details</label>
-                  <textarea
-                    placeholder="Provide evidence or supporting indicators..."
-                    value={flagForm.evidence}
-                    onChange={(e) => setFlagForm((f) => ({ ...f, evidence: e.target.value }))}
-                    rows={3}
-                  />
-                </div>
-              </div>
-
-              <div className="sec-modal-footer">
-                <button
-                  className="sa-btn sa-btn-subtle"
-                  onClick={() => setShowFlagModal(false)}
-                  disabled={flagSubmitting}
-                >
-                  Cancel
-                </button>
-                <button
-                  className="sa-btn sa-btn-primary"
-                  onClick={handleFlagSubmit}
-                  disabled={flagSubmitting || !flagForm.reason.trim()}
-                >
-                  <Flag size={14} />
-                  <span>{flagSubmitting ? 'Submitting...' : 'Submit Flag'}</span>
-                </button>
+      {/* Admin Resolve Modal */}
+      {showResolveModal && (
+        <div className="sec-modal-backdrop" onClick={() => !statusUpdating && setShowResolveModal(false)}>
+          <div className="sec-modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="sec-modal-header">
+              <div className="sec-modal-title">Resolve Security Incident</div>
+              <button className="sec-modal-close" onClick={() => !statusUpdating && setShowResolveModal(false)}>
+                <X size={16} />
+              </button>
+            </div>
+            <div className="sec-modal-body">
+              <div className="sec-form-group">
+                <label>Resolution Summary & Mitigation Justification</label>
+                <textarea
+                  className="sec-modal-textarea"
+                  value={resolutionNotes}
+                  onChange={(e) => setResolutionNotes(e.target.value)}
+                  placeholder="Describe root cause, actions executed, and remediation verification..."
+                  rows={3}
+                  autoFocus
+                />
               </div>
             </div>
+            <div className="sec-modal-footer">
+              <button className="sa-btn sa-btn-subtle" onClick={() => setShowResolveModal(false)} disabled={statusUpdating}>
+                Cancel
+              </button>
+              <button className="sa-btn sa-btn-primary" onClick={() => handleStatusUpdate('RESOLVED')} disabled={statusUpdating}>
+                <CheckCircle2 size={14} />
+                <span>Confirm & Resolve Case</span>
+              </button>
+            </div>
           </div>
-        )}
-      </div>
+        </div>
+      )}
+
+      {/* Admin IP Block Modal */}
+      {showBlockIpModal && (
+        <div className="sec-modal-backdrop" onClick={() => !ipBlocking && setShowBlockIpModal(false)}>
+          <div className="sec-modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="sec-modal-header">
+              <div className="sec-modal-title">Authorize Network IP Restriction</div>
+              <button className="sec-modal-close" onClick={() => !ipBlocking && setShowBlockIpModal(false)}>
+                <X size={16} />
+              </button>
+            </div>
+            <div className="sec-modal-body">
+              <div className="sec-form-group">
+                <label>Target Source IP</label>
+                <input className="sec-modal-input" value={incident.source_ip || ''} readOnly />
+              </div>
+              <div className="sec-form-group">
+                <label>Restriction Duration</label>
+                <select
+                  className="sec-modal-select"
+                  value={blockDuration}
+                  onChange={(e) => setBlockDuration(e.target.value)}
+                >
+                  <option value="1">1 Hour</option>
+                  <option value="24">24 Hours (Standard)</option>
+                  <option value="168">7 Days</option>
+                  <option value="PERMANENT">Permanent</option>
+                </select>
+              </div>
+              <div className="sec-form-group">
+                <label>Administrative Justification</label>
+                <textarea
+                  className="sec-modal-textarea"
+                  value={blockReason}
+                  onChange={(e) => setBlockReason(e.target.value)}
+                  placeholder="Reason for restriction..."
+                  rows={3}
+                />
+              </div>
+            </div>
+            <div className="sec-modal-footer">
+              <button className="sa-btn sa-btn-subtle" onClick={() => setShowBlockIpModal(false)} disabled={ipBlocking}>
+                Cancel
+              </button>
+              <button className="sa-btn sa-btn-danger" onClick={handleBlockIpSubmit} disabled={ipBlocking || !blockReason.trim()}>
+                <Ban size={14} />
+                <span>{ipBlocking ? 'Blocking...' : 'Confirm Block'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </ClientLayout>
   );
 }

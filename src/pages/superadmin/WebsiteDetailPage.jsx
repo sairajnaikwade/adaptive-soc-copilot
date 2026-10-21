@@ -58,6 +58,7 @@ import {
   enableUser,
   disableUser,
   deleteUser,
+  deleteWebsiteUser,
   fetchAuditLogs,
 } from '../../services/superAdminApi';
 
@@ -110,12 +111,16 @@ export default function WebsiteDetailPage() {
   const [showRevokeConfirm, setShowRevokeConfirm] = useState(false);
   const [showStatusConfirm, setShowStatusConfirm] = useState(false);
   const [showInstructionsModal, setShowInstructionsModal] = useState(false);
+  const [userToDelete, setUserToDelete] = useState(null);
+  const [isDeletingUser, setIsDeletingUser] = useState(false);
+  const [deleteUserError, setDeleteUserError] = useState(null);
 
   // Add User Form State
   const [newUserName, setNewUserName] = useState('');
   const [newUserEmail, setNewUserEmail] = useState('');
   const [newUserRole, setNewUserRole] = useState('ADMIN');
   const [newUserPassword, setNewUserPassword] = useState('');
+  const [addUserError, setAddUserError] = useState(null);
 
   // Settings Edit State
   const [editName, setEditName] = useState('');
@@ -294,6 +299,7 @@ export default function WebsiteDetailPage() {
   async function handleAddUser(e) {
     e.preventDefault();
     setActionLoading(true);
+    setAddUserError(null);
     setError(null);
 
     try {
@@ -311,6 +317,7 @@ export default function WebsiteDetailPage() {
         setNewUserName('');
         setNewUserEmail('');
         setNewUserPassword('');
+        setAddUserError(null);
         setSuccessMsg(`${newUserRole === 'ADMIN' ? 'Client Admin' : 'SOC Analyst'} created and assigned to ${website.name}.`);
         // Refresh users list
         const usersRes = await fetchUsers();
@@ -321,10 +328,14 @@ export default function WebsiteDetailPage() {
           setWebsiteUsers(filtered);
         }
       } else {
-        setError(data?.error || 'Failed to create user account.');
+        const errorMsg = data?.error || 'Failed to create user account.';
+        setAddUserError(errorMsg);
+        setError(errorMsg);
       }
     } catch {
-      setError('Network error creating user.');
+      const errorMsg = 'Network error creating user.';
+      setAddUserError(errorMsg);
+      setError(errorMsg);
     } finally {
       setActionLoading(false);
     }
@@ -343,6 +354,40 @@ export default function WebsiteDetailPage() {
       }
     } finally {
       setActionLoading(false);
+    }
+  }
+
+  // Handle Delete Organization User
+  async function handleConfirmDeleteUser() {
+    if (!userToDelete || isDeletingUser) return;
+
+    setIsDeletingUser(true);
+    setDeleteUserError(null);
+
+    try {
+      const { ok, data } = await deleteWebsiteUser(website.id, userToDelete.id);
+      if (ok && data.success) {
+        const deletedUserName = userToDelete.name;
+        setUserToDelete(null);
+        setSuccessMsg(data.message || `User "${deletedUserName}" has been permanently deleted.`);
+
+        // Refresh user list after confirmed backend deletion
+        const usersRes = await fetchUsers();
+        if (usersRes.ok && usersRes.data.success) {
+          const filtered = (usersRes.data.users || []).filter(
+            (u) => u.client_id === website.client_id && u.role !== 'SUPER_ADMIN'
+          );
+          setWebsiteUsers(filtered);
+        }
+      } else {
+        const errMsg = data?.error || 'Failed to delete user account.';
+        setDeleteUserError(errMsg);
+      }
+    } catch {
+      const errMsg = 'Network error while attempting to delete user account.';
+      setDeleteUserError(errMsg);
+    } finally {
+      setIsDeletingUser(false);
     }
   }
 
@@ -621,7 +666,10 @@ export default function WebsiteDetailPage() {
             </div>
             <button
               className="sa-btn sa-btn-primary"
-              onClick={() => setShowAddUserModal(true)}
+              onClick={() => {
+                setAddUserError(null);
+                setShowAddUserModal(true);
+              }}
             >
               <PlusCircle size={14} />
               <span>Add User</span>
@@ -674,14 +722,50 @@ export default function WebsiteDetailPage() {
                         {formatDate(u.created_at)}
                       </td>
                       <td style={{ padding: '12px 16px', textAlign: 'right' }}>
-                        <button
-                          className="sa-btn sa-btn-subtle"
-                          style={{ padding: '4px 10px', fontSize: '0.74rem' }}
-                          onClick={() => handleToggleUserStatus(u)}
-                          disabled={actionLoading}
-                        >
-                          {u.is_active ? 'Disable' : 'Enable'}
-                        </button>
+                        <div style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'flex-end', gap: 8 }}>
+                          <button
+                            className="sa-btn sa-btn-subtle"
+                            style={{ padding: '4px 10px', fontSize: '0.74rem' }}
+                            onClick={() => handleToggleUserStatus(u)}
+                            disabled={actionLoading || isDeletingUser}
+                          >
+                            {u.is_active ? 'Disable' : 'Enable'}
+                          </button>
+                          <button
+                            className="sa-btn"
+                            style={{
+                              padding: '4px 10px',
+                              fontSize: '0.74rem',
+                              background: 'transparent',
+                              border: '1px solid rgba(255, 61, 79, 0.45)',
+                              color: '#FF3D4F',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 5,
+                              cursor: (actionLoading || isDeletingUser) ? 'not-allowed' : 'pointer',
+                              transition: 'all 0.15s ease',
+                            }}
+                            onMouseEnter={(e) => {
+                              if (!actionLoading && !isDeletingUser) {
+                                e.currentTarget.style.background = 'rgba(255, 61, 79, 0.12)';
+                                e.currentTarget.style.borderColor = '#FF3D4F';
+                              }
+                            }}
+                            onMouseLeave={(e) => {
+                              e.currentTarget.style.background = 'transparent';
+                              e.currentTarget.style.borderColor = 'rgba(255, 61, 79, 0.45)';
+                            }}
+                            onClick={() => {
+                              setDeleteUserError(null);
+                              setUserToDelete(u);
+                            }}
+                            disabled={actionLoading || isDeletingUser}
+                            title={`Delete ${u.role === 'ADMIN' ? 'Client Admin' : 'SOC Analyst'} ${u.name}`}
+                          >
+                            <Trash2 size={12} />
+                            <span>Delete</span>
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))
@@ -1131,6 +1215,13 @@ export default function WebsiteDetailPage() {
                   Assign a Client Administrator or SOC Analyst to <strong>{website.client_name}</strong>.
                 </p>
 
+                {addUserError && (
+                  <div className="sa-alert sa-alert-error" style={{ margin: '8px 0 0' }}>
+                    <AlertTriangle size={15} style={{ flexShrink: 0 }} />
+                    <span style={{ fontSize: '0.8rem' }}>{addUserError}</span>
+                  </div>
+                )}
+
                 <div>
                   <label style={{ display: 'block', fontSize: '0.72rem', fontWeight: 700, color: 'var(--sa-text-muted)', marginBottom: 4, textTransform: 'uppercase' }}>
                     Full Name *
@@ -1383,6 +1474,113 @@ export default function WebsiteDetailPage() {
             <div className="sec-modal-footer">
               <button className="sa-btn sa-btn-primary" onClick={() => setShowInstructionsModal(false)}>
                 <span>Done</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* ── Delete User Confirmation Modal ── */}
+      {userToDelete && (
+        <div className="sec-modal-backdrop" onClick={() => !isDeletingUser && setUserToDelete(null)}>
+          <div className="sec-modal-card" style={{ maxWidth: 480 }} onClick={(e) => e.stopPropagation()}>
+            <div className="sec-modal-header">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <Trash2 size={18} style={{ color: '#FF3D4F' }} />
+                <h3 className="sec-modal-title">Delete User</h3>
+              </div>
+              <button
+                className="sec-drawer-close"
+                onClick={() => !isDeletingUser && setUserToDelete(null)}
+                disabled={isDeletingUser}
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="sec-modal-body">
+              <p style={{ fontSize: '0.85rem', color: 'var(--sa-text-sub)', margin: '0 0 16px', lineHeight: 1.5 }}>
+                Are you sure you want to permanently delete this user? This action cannot be undone.
+              </p>
+
+              <div
+                style={{
+                  background: '#010504',
+                  border: '1px solid var(--sa-border-sub)',
+                  borderRadius: 8,
+                  padding: '14px 16px',
+                  marginBottom: 16,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 10,
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span style={{ fontSize: '0.75rem', color: 'var(--sa-text-muted)', textTransform: 'uppercase', fontWeight: 600 }}>Name</span>
+                  <span style={{ fontSize: '0.82rem', fontWeight: 600, color: 'var(--sa-text)' }}>{userToDelete.name}</span>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span style={{ fontSize: '0.75rem', color: 'var(--sa-text-muted)', textTransform: 'uppercase', fontWeight: 600 }}>Email</span>
+                  <span style={{ fontSize: '0.82rem', fontFamily: 'var(--sa-font-mono)', color: 'var(--sa-text-sub)' }}>{userToDelete.email}</span>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span style={{ fontSize: '0.75rem', color: 'var(--sa-text-muted)', textTransform: 'uppercase', fontWeight: 600 }}>Role</span>
+                  <span
+                    className={`sa-badge ${userToDelete.role === 'ADMIN' ? 'sa-badge-admin' : 'sa-badge-analyst'}`}
+                    style={{
+                      background: userToDelete.role === 'ADMIN' ? 'rgba(255, 176, 32, 0.15)' : 'rgba(22, 184, 255, 0.15)',
+                      color: userToDelete.role === 'ADMIN' ? '#FFB020' : '#16B8FF',
+                      border: `1px solid ${userToDelete.role === 'ADMIN' ? 'rgba(255, 176, 32, 0.3)' : 'rgba(22, 184, 255, 0.3)'}`,
+                      padding: '2px 8px',
+                      fontSize: '0.72rem',
+                    }}
+                  >
+                    {userToDelete.role === 'ADMIN' ? 'Client Admin' : 'SOC Analyst'}
+                  </span>
+                </div>
+              </div>
+
+              {deleteUserError && (
+                <div className="sa-alert sa-alert-error" style={{ marginBottom: 0 }}>
+                  <AlertTriangle size={15} style={{ flexShrink: 0 }} />
+                  <span style={{ fontSize: '0.8rem' }}>{deleteUserError}</span>
+                </div>
+              )}
+            </div>
+
+            <div className="sec-modal-footer">
+              <button
+                className="sa-btn sa-btn-subtle"
+                onClick={() => setUserToDelete(null)}
+                disabled={isDeletingUser}
+              >
+                Cancel
+              </button>
+              <button
+                className="sa-btn"
+                style={{
+                  background: '#FF3D4F',
+                  color: '#fff',
+                  border: 'none',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  opacity: isDeletingUser ? 0.7 : 1,
+                  cursor: isDeletingUser ? 'not-allowed' : 'pointer',
+                }}
+                onClick={handleConfirmDeleteUser}
+                disabled={isDeletingUser}
+              >
+                {isDeletingUser ? (
+                  <>
+                    <RefreshCw size={13} className="sa-spin" />
+                    <span>Deleting User…</span>
+                  </>
+                ) : (
+                  <>
+                    <Trash2 size={13} />
+                    <span>Delete User</span>
+                  </>
+                )}
               </button>
             </div>
           </div>

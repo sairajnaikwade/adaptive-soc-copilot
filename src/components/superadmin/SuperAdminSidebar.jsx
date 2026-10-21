@@ -34,7 +34,7 @@ import {
   LogOut,
 } from 'lucide-react';
 import logoImg from '../../assets/images/soc-copilot-logo.png';
-import { getSessionUser, clearSession } from '../../services/authApi';
+import { getSessionUser, logoutRequest } from '../../services/authApi';
 
 /* ─────────────────────────────────────────────────────────
    Navigation definition — Website-centric platform model
@@ -109,8 +109,8 @@ export default function SuperAdminSidebar({ collapsed, onToggle }) {
   const { pathname } = useLocation();
   const user = getSessionUser();
 
-  function handleLogout() {
-    clearSession();
+  async function handleLogout() {
+    await logoutRequest();
     window.location.href = '/super-admin/login';
   }
 

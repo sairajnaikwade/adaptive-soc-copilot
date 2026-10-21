@@ -77,8 +77,34 @@ export default function PlatformHealthPage() {
   }
 
   useEffect(() => {
-    const timer = setInterval(refresh, 60000);
-    return () => clearInterval(timer);
+    let timer = null;
+
+    const startTimer = () => {
+      if (timer) clearInterval(timer);
+      timer = setInterval(() => {
+        if (document.visibilityState === 'visible') {
+          refresh();
+        }
+      }, 60000);
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        refresh();
+        startTimer();
+      } else if (timer) {
+        clearInterval(timer);
+        timer = null;
+      }
+    };
+
+    startTimer();
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      if (timer) clearInterval(timer);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
   }, []);
 
   const operational  = services.filter(s => s.status === 'Operational').length;

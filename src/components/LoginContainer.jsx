@@ -10,6 +10,10 @@ import {
   RotateCcw,
   ArrowLeft,
   KeyRound,
+  Building2,
+  Users,
+  User,
+  ChevronRight,
 } from 'lucide-react';
 import RoleSelector from './RoleSelector';
 import LoginInput from './LoginInput';
@@ -26,6 +30,10 @@ import {
   saveSession,
   getRememberedEmail,
   clearRememberedEmail,
+  clearSession,
+  isTokenExpired,
+  getValidAccessToken,
+  getSessionUser,
 } from '../services/authApi';
 
 /**
@@ -35,11 +43,12 @@ import {
  *   mode : 'super-admin' | 'client'
  *
  * Auth phases:
- *   'credentials'   — Email + Password
- *   'otp'           — 4-digit LOGIN OTP
- *   'forgot-email'  — Enter email for password reset
- *   'forgot-otp'    — 4-digit PASSWORD_RESET OTP
- *   'forgot-reset'  — New password + Confirm
+ *   'credentials'    — Email + Password
+ *   'account-select' — Choose from multiple accounts associated with the email
+ *   'otp'            — 4-digit LOGIN OTP
+ *   'forgot-email'   — Enter email for password reset
+ *   'forgot-otp'     — 4-digit PASSWORD_RESET OTP
+ *   'forgot-reset'   — New password + Confirm
  *
  * Remember Me:
  *   ONLY saves the email address to localStorage.
@@ -56,6 +65,11 @@ export default function LoginContainer({ mode = 'client' }) {
   const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe]     = useState(false);
 
+  // Multi-account selection state
+  const [availableAccounts, setAvailableAccounts] = useState([]);
+  const [selectedAccountId, setSelectedAccountId] = useState(null);
+  const [selectedAccount, setSelectedAccount]     = useState(null);
+
   // Forgot-password specific state
   const [forgotEmail, setForgotEmail]         = useState('');
   const [forgotOtp, setForgotOtp]             = useState('');
@@ -66,7 +80,7 @@ export default function LoginContainer({ mode = 'client' }) {
 
   /**
    * Auth phases:
-   *   'credentials' | 'otp' | 'forgot-email' | 'forgot-otp' | 'forgot-reset'
+   *   'credentials' | 'account-select' | 'otp' | 'forgot-email' | 'forgot-otp' | 'forgot-reset'
    */
   const [phase, setPhase] = useState('credentials');
 
@@ -76,12 +90,39 @@ export default function LoginContainer({ mode = 'client' }) {
   const [resendCooldown, setResendCooldown] = useState(0);
   const [status, setStatus]                 = useState(null); // { type: 'success'|'error', msg: '' }
 
-  // Load remembered email on mount
+  // Load remembered email and check session expiration on mount
   useEffect(() => {
     const remembered = getRememberedEmail();
     if (remembered) {
       setEmail(remembered);
       setRememberMe(true);
+    }
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('session') === 'expired') {
+      clearSession();
+      setStatus({
+        type: 'error',
+        msg: 'Your security session has expired or is invalid. Please sign in again.',
+      });
+      // Clean query parameter from URL so subsequent reloads don't re-trigger warning
+      if (window.history && window.history.replaceState) {
+        window.history.replaceState({}, document.title, window.location.pathname);
+      }
+    } else {
+      // Check if an existing session can be restored seamlessly (e.g. Remember Me)
+      (async () => {
+        try {
+          const validToken = await getValidAccessToken();
+          const existingUser = getSessionUser();
+          if (validToken && existingUser) {
+            if (isSuperAdmin && existingUser.role === 'SUPER_ADMIN') {
+              window.location.href = '/super-admin';
+            } else if (!isSuperAdmin && (existingUser.role === 'ADMIN' || existingUser.role === 'ANALYST')) {
+              window.location.href = '/dashboard';
+            }
+          }
+        } catch {}
+      })();
     }
   }, []);
 
@@ -107,6 +148,7 @@ export default function LoginContainer({ mode = 'client' }) {
   }
 
   // -------------------------------------------------------------------------
+  // -------------------------------------------------------------------------
   // Phase: credentials — Email + Password
   // -------------------------------------------------------------------------
   async function handleCredentialSubmit(e) {
@@ -130,9 +172,23 @@ export default function LoginContainer({ mode = 'client' }) {
 
     try {
       const loginType = isSuperAdmin ? 'super-admin' : 'client';
-      const { ok, data } = await loginRequest(email.trim(), password, loginType);
+      const { ok, data } = await loginRequest(email.trim(), password, loginType, selectedRole, selectedAccountId);
 
       if (ok && data.success) {
+        if (data.requiresAccountSelection && Array.isArray(data.accounts) && data.accounts.length > 0) {
+          setAvailableAccounts(data.accounts);
+          setPhase('account-select');
+          setStatus({
+            type: 'success',
+            msg: data.message || 'Multiple accounts found. Please choose an account to proceed.',
+          });
+          return;
+        }
+
+        setSelectedAccountId(data.accountId || null);
+        if (data.role) {
+          setSelectedRole(data.role.toLowerCase().replace('_', '-'));
+        }
         setPhase('otp');
         setOtp('');
         setStatus({ type: 'success', msg: data.message || 'A 4-digit code has been sent to your email.' });
@@ -142,6 +198,38 @@ export default function LoginContainer({ mode = 'client' }) {
       }
     } catch {
       setStatus({ type: 'error', msg: 'Network error. Please check your connection and try again.' });
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Phase: account-select — Disambiguate multi-role accounts
+  // -------------------------------------------------------------------------
+  async function handleAccountSelect(acc) {
+    setSelectedAccountId(acc.id);
+    setSelectedAccount(acc);
+    setStatus(null);
+    setLoading(true);
+
+    try {
+      const loginType = isSuperAdmin ? 'super-admin' : 'client';
+      const { ok, data } = await loginRequest(email.trim(), password, loginType, acc.role, acc.id);
+
+      if (ok && data.success && data.requiresOtp) {
+        setSelectedAccountId(data.accountId || acc.id);
+        setPhase('otp');
+        setOtp('');
+        setStatus({
+          type: 'success',
+          msg: data.message || `A 4-digit verification code has been sent for your ${acc.role.replace('_', ' ')} account.`,
+        });
+        startResendCooldown(60);
+      } else {
+        setStatus({ type: 'error', msg: data?.error || 'Failed to select account. Please try again.' });
+      }
+    } catch {
+      setStatus({ type: 'error', msg: 'Network error. Please try again.' });
     } finally {
       setLoading(false);
     }
@@ -163,7 +251,7 @@ export default function LoginContainer({ mode = 'client' }) {
     setLoading(true);
 
     try {
-      const { ok, data } = await verifyOtpRequest(email.trim(), cleanOtp);
+      const { ok, data } = await verifyOtpRequest(email.trim(), cleanOtp, selectedAccountId, rememberMe);
 
       if (ok && data.success && data.authenticated) {
         // Persist email if "Remember me" is checked
@@ -182,7 +270,11 @@ export default function LoginContainer({ mode = 'client' }) {
       } else {
         const msg = data.error || 'Invalid OTP. Please try again.';
         if (data.expired || data.maxAttemptsExceeded) {
-          setPhase('credentials');
+          if (availableAccounts.length > 1) {
+            setPhase('account-select');
+          } else {
+            setPhase('credentials');
+          }
           setOtp('');
         }
         setStatus({ type: 'error', msg });
@@ -203,7 +295,7 @@ export default function LoginContainer({ mode = 'client' }) {
     setStatus(null);
 
     try {
-      const { ok, data } = await resendOtpRequest(email.trim(), 'LOGIN');
+      const { ok, data } = await resendOtpRequest(email.trim(), 'LOGIN', selectedAccountId);
       if (ok && data.success) {
         setOtp('');
         setStatus({ type: 'success', msg: 'A new 4-digit code has been sent to your email.' });
@@ -401,16 +493,35 @@ export default function LoginContainer({ mode = 'client' }) {
     : 'Continue';
 
   // -------------------------------------------------------------------------
-  // "Back" button — only shown in forgot-password phases
+  // "Back" button — shown in account-select, otp, and forgot-password phases
   // -------------------------------------------------------------------------
   function handleBack() {
     setStatus(null);
-    if (phase === 'forgot-email') { setPhase('credentials'); setForgotEmail(''); }
-    else if (phase === 'forgot-otp')   { setPhase('forgot-email'); setForgotOtp(''); }
-    else if (phase === 'forgot-reset') { setPhase('forgot-otp'); }
+    if (phase === 'account-select') {
+      setPhase('credentials');
+      setAvailableAccounts([]);
+      setSelectedAccountId(null);
+      setSelectedAccount(null);
+    } else if (phase === 'otp') {
+      if (availableAccounts.length > 1) {
+        setPhase('account-select');
+      } else {
+        setPhase('credentials');
+      }
+      setOtp('');
+    } else if (phase === 'forgot-email') {
+      setPhase('credentials');
+      setForgotEmail('');
+    } else if (phase === 'forgot-otp') {
+      setPhase('forgot-email');
+      setForgotOtp('');
+    } else if (phase === 'forgot-reset') {
+      setPhase('forgot-otp');
+    }
   }
 
   const isForgotPhase = phase.startsWith('forgot-');
+  const canGoBack = isForgotPhase || phase === 'account-select' || phase === 'otp';
 
   // -------------------------------------------------------------------------
   // Render
@@ -457,7 +568,12 @@ export default function LoginContainer({ mode = 'client' }) {
       <section className="right-panel" aria-label="Sign in form">
         {/* Header */}
         <header className="right-header">
-          {isForgotPhase ? (
+          {phase === 'account-select' ? (
+            <>
+              <h1>Select Account</h1>
+              <p>Choose the organization account you want to access</p>
+            </>
+          ) : isForgotPhase ? (
             <>
               <h1>Reset Password</h1>
               <p>
@@ -475,7 +591,7 @@ export default function LoginContainer({ mode = 'client' }) {
         </header>
 
         {/* Super Admin Badge */}
-        {isSuperAdmin && !isForgotPhase && (
+        {isSuperAdmin && !isForgotPhase && phase !== 'account-select' && (
           <div className="super-admin-badge" role="status" aria-label="Super Admin login">
             <div className="super-admin-badge-icon">
               <Shield size={16} strokeWidth={1.8} />
@@ -491,7 +607,10 @@ export default function LoginContainer({ mode = 'client' }) {
         {!isSuperAdmin && phase === 'credentials' && (
           <RoleSelector
             selectedRole={selectedRole}
-            onSelectRole={setSelectedRole}
+            onSelectRole={(role) => {
+              setSelectedRole(role);
+              if (status?.type === 'error') setStatus(null);
+            }}
             roles={['admin', 'analyst']}
           />
         )}
@@ -525,7 +644,10 @@ export default function LoginContainer({ mode = 'client' }) {
                 type="email"
                 placeholder="Enter your email"
                 value={email}
-                onChange={(e) => setEmail(e.target.value)}
+                onChange={(e) => {
+                  setEmail(e.target.value);
+                  if (status?.type === 'error') setStatus(null);
+                }}
                 iconLeft={<Mail size={15} strokeWidth={1.8} />}
               />
               <LoginInput
@@ -534,7 +656,10 @@ export default function LoginContainer({ mode = 'client' }) {
                 type={showPassword ? 'text' : 'password'}
                 placeholder="Enter your password"
                 value={password}
-                onChange={(e) => setPassword(e.target.value)}
+                onChange={(e) => {
+                  setPassword(e.target.value);
+                  if (status?.type === 'error') setStatus(null);
+                }}
                 iconLeft={<Lock size={15} strokeWidth={1.8} />}
                 iconRight={
                   showPassword
@@ -546,10 +671,79 @@ export default function LoginContainer({ mode = 'client' }) {
             </>
           )}
 
+          {/* ---- ACCOUNT SELECTION PHASE ---- */}
+          {phase === 'account-select' && (
+            <div className="account-select-section" role="radiogroup" aria-label="Select an account to access">
+              {availableAccounts.map((acc) => {
+                const isSelected = selectedAccountId === acc.id;
+                const roleBadgeClass = acc.role === 'SUPER_ADMIN' ? 'super-admin' : acc.role === 'ADMIN' ? 'admin' : 'analyst';
+                const roleDisplay = acc.role === 'SUPER_ADMIN' ? 'Super Admin' : acc.role === 'ADMIN' ? 'Client Admin' : 'Security Analyst';
+                const IconComponent = acc.role === 'SUPER_ADMIN' ? Shield : acc.role === 'ADMIN' ? Users : User;
+
+                return (
+                  <button
+                    key={acc.id}
+                    type="button"
+                    className={`account-select-card${isSelected ? ' selected' : ''}`}
+                    onClick={() => handleAccountSelect(acc)}
+                    disabled={loading}
+                    aria-label={`Access account as ${roleDisplay} at ${acc.clientName}`}
+                  >
+                    <div className="account-card-left">
+                      <div className={`account-card-icon ${roleBadgeClass}`}>
+                        <IconComponent size={18} strokeWidth={2} />
+                      </div>
+                      <div className="account-card-info">
+                        <div className="account-card-role-row">
+                          <span className="account-card-role-title">{acc.name || 'Account User'}</span>
+                          <span className={`account-card-badge ${roleBadgeClass}`}>{roleDisplay}</span>
+                        </div>
+                        <div className="account-card-org">
+                          <Building2 size={12} strokeWidth={1.8} style={{ opacity: 0.7 }} />
+                          <span>{acc.clientName || 'Platform'}</span>
+                        </div>
+                      </div>
+                    </div>
+                    <div className="account-card-arrow">
+                      <ChevronRight size={16} strokeWidth={2} />
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
           {/* ---- OTP PHASE (Login) ---- */}
           {phase === 'otp' && (
             <>
-              <OtpInput value={otp} onChange={setOtp} disabled={loading} />
+              {selectedAccount && (
+                <div style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 8,
+                  padding: '7px 12px',
+                  background: 'rgba(0, 255, 102, 0.06)',
+                  border: '1px solid rgba(0, 255, 102, 0.18)',
+                  borderRadius: 6,
+                  marginBottom: 12,
+                  fontSize: 12,
+                  color: 'var(--text-secondary, #a0beaf)'
+                }}>
+                  <Building2 size={14} style={{ color: 'var(--sa-green-bright, #00ff66)', flexShrink: 0 }} />
+                  <span>
+                    Signing in as <strong>{selectedAccount.role.replace('_', ' ')}</strong> &bull; {selectedAccount.clientName}
+                  </span>
+                </div>
+              )}
+
+              <OtpInput
+                value={otp}
+                onChange={(val) => {
+                  setOtp(val);
+                  if (status?.type === 'error') setStatus(null);
+                }}
+                disabled={loading}
+              />
 
               <div style={{ textAlign: 'right', marginTop: '-4px' }}>
                 <button
@@ -689,8 +883,8 @@ export default function LoginContainer({ mode = 'client' }) {
             </div>
           )}
 
-          {/* ---- BACK BUTTON (forgot phases) ---- */}
-          {isForgotPhase && (
+          {/* ---- BACK BUTTON ---- */}
+          {canGoBack && (
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 2 }}>
               <button
                 type="button"
@@ -712,26 +906,28 @@ export default function LoginContainer({ mode = 'client' }) {
             </div>
           )}
 
-          {/* Submit Button */}
-          <button
-            type="submit"
-            id="sign-in-btn"
-            className={`signin-btn${loading ? ' loading' : ''}`}
-            disabled={loading}
-            aria-label="Submit"
-          >
-            {loading ? (
-              <>
-                <span className="spinner" />
-                <span>Please wait…</span>
-              </>
-            ) : (
-              <>
-                <span>{signInLabel}</span>
-                <ArrowRight size={16} strokeWidth={2.2} />
-              </>
-            )}
-          </button>
+          {/* Submit Button (Hidden in account-select phase since clicking an account card selects it) */}
+          {phase !== 'account-select' && (
+            <button
+              type="submit"
+              id="sign-in-btn"
+              className={`signin-btn${loading ? ' loading' : ''}`}
+              disabled={loading}
+              aria-label="Submit"
+            >
+              {loading ? (
+                <>
+                  <span className="spinner" />
+                  <span>Please wait…</span>
+                </>
+              ) : (
+                <>
+                  <span>{signInLabel}</span>
+                  <ArrowRight size={16} strokeWidth={2.2} />
+                </>
+              )}
+            </button>
+          )}
         </form>
 
         {/* Terms Footer */}

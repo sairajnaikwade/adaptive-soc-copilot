@@ -765,3 +765,172 @@
     gap: 6px;
   }
 }
+
+/* ============================================
+   MULTI-ACCOUNT SELECTION CARDS
+   ============================================ */
+.account-select-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 10px 0 16px;
+  max-height: 280px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.account-select-section::-webkit-scrollbar {
+  width: 4px;
+}
+.account-select-section::-webkit-scrollbar-thumb {
+  background: rgba(0, 255, 102, 0.2);
+  border-radius: 4px;
+}
+
+.account-select-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 14px;
+  background: rgba(4, 14, 10, 0.85);
+  border: 1px solid rgba(80, 110, 95, 0.35);
+  border-radius: var(--radius-input, 8px);
+  cursor: pointer;
+  transition: all 0.22s cubic-bezier(0.4, 0, 0.2, 1);
+  text-align: left;
+  width: 100%;
+  color: inherit;
+  outline: none;
+  position: relative;
+  overflow: hidden;
+}
+
+.account-select-card::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(ellipse at top left, rgba(0, 255, 102, 0.08) 0%, transparent 70%);
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+
+.account-select-card:hover {
+  border-color: rgba(0, 255, 102, 0.55);
+  background: rgba(6, 22, 15, 0.95);
+  transform: translateY(-2px);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4), 0 0 12px rgba(0, 255, 102, 0.12);
+}
+
+.account-select-card:hover::before {
+  opacity: 1;
+}
+
+.account-select-card.selected {
+  border-color: rgba(0, 255, 102, 0.8);
+  background: rgba(0, 36, 18, 0.7);
+  box-shadow: 0 0 16px rgba(0, 255, 102, 0.2);
+}
+
+.account-card-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.account-card-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.account-card-icon.admin {
+  background: rgba(255, 176, 32, 0.12);
+  border: 1px solid rgba(255, 176, 32, 0.3);
+  color: #ffb020;
+}
+
+.account-card-icon.analyst {
+  background: rgba(22, 184, 255, 0.12);
+  border: 1px solid rgba(22, 184, 255, 0.3);
+  color: #16b8ff;
+}
+
+.account-card-icon.super-admin {
+  background: rgba(0, 230, 118, 0.12);
+  border: 1px solid rgba(0, 230, 118, 0.3);
+  color: #00e676;
+}
+
+.account-card-info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.account-card-role-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.account-card-role-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: #f0fdf4;
+}
+
+.account-card-badge {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  padding: 1px 6px;
+  border-radius: 4px;
+}
+
+.account-card-badge.admin {
+  background: rgba(255, 176, 32, 0.2);
+  color: #ffb020;
+  border: 1px solid rgba(255, 176, 32, 0.4);
+}
+
+.account-card-badge.analyst {
+  background: rgba(22, 184, 255, 0.2);
+  color: #16b8ff;
+  border: 1px solid rgba(22, 184, 255, 0.4);
+}
+
+.account-card-badge.super-admin {
+  background: rgba(0, 230, 118, 0.2);
+  color: #00e676;
+  border: 1px solid rgba(0, 230, 118, 0.4);
+}
+
+.account-card-org {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--text-muted, #7c9b88);
+  margin-top: 3px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.account-card-arrow {
+  color: rgba(160, 190, 175, 0.5);
+  transition: all 0.2s ease;
+  flex-shrink: 0;
+  margin-left: 10px;
+}
+
+.account-select-card:hover .account-card-arrow {
+  color: var(--sa-green-bright, #00ff66);
+  transform: translateX(3px);
+}

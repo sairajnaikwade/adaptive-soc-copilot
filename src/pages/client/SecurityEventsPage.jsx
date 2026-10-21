@@ -23,6 +23,7 @@ import {
   fetchSecurityStats,
   fetchProtectedWebsites,
 } from '../../services/securityApi';
+import { subscribeToRealtimeEvent } from '../../services/realtimeClient';
 
 function formatRelativeTime(dateStr) {
   if (!dateStr) return '--';
@@ -63,7 +64,7 @@ export default function SecurityEventsPage() {
   // UI state
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [autoRefreshInterval, setAutoRefreshInterval] = useState(15);
+  const [autoRefreshInterval, setAutoRefreshInterval] = useState(30);
   const [error, setError] = useState(null);
 
   const searchTimeoutRef = useRef(null);
@@ -128,16 +129,64 @@ export default function SecurityEventsPage() {
     loadEvents(1);
   }, [loadStats, loadEvents]);
 
-  // Auto-refresh polling timer
+  // Auto-refresh polling timer with visibility awareness
   useEffect(() => {
     if (!autoRefreshInterval || autoRefreshInterval <= 0) return;
-    const interval = setInterval(() => {
-      loadStats();
-      loadEvents(pagination.page, true);
-    }, autoRefreshInterval * 1000);
 
-    return () => clearInterval(interval);
+    let interval = null;
+
+    const startTimer = () => {
+      if (interval) clearInterval(interval);
+      interval = setInterval(() => {
+        if (document.visibilityState === 'visible') {
+          loadStats();
+          loadEvents(pagination.page, true);
+        }
+      }, autoRefreshInterval * 1000);
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        loadStats();
+        loadEvents(pagination.page, true);
+        startTimer();
+      } else if (interval) {
+        clearInterval(interval);
+        interval = null;
+      }
+    };
+
+    startTimer();
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      if (interval) clearInterval(interval);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
   }, [autoRefreshInterval, loadStats, loadEvents, pagination.page]);
+
+  // Real-time 24/7 Security Event Streaming
+  useEffect(() => {
+    const unsub = subscribeToRealtimeEvent('SECURITY_EVENT', (data) => {
+      const ev = data.event || data;
+      if (!ev || !ev.id) return;
+
+      loadStats();
+
+      // Prepend event if on page 1 with robust deduplication
+      if (pagination.page === 1) {
+        setEvents((prev) => {
+          const isDuplicate = prev.some(
+            (e) => (ev.id && e.id === ev.id) || (ev.event_id && e.event_id === ev.event_id)
+          );
+          if (isDuplicate) return prev;
+          return [ev, ...prev].slice(0, pagination.limit || 25);
+        });
+      }
+    });
+
+    return unsub;
+  }, [loadStats, pagination.page, pagination.limit]);
 
   // Manual refresh
   function handleManualRefresh() {
@@ -172,8 +221,9 @@ export default function SecurityEventsPage() {
       autoRefresh={autoRefreshInterval}
       onAutoRefreshChange={setAutoRefreshInterval}
     >
-      {/* ── KPI Summary Cards ────────────────────────────────── */}
-      <div className="sec-kpi-grid">
+      <div className="client-page sec-events-page">
+        {/* ── KPI Summary Cards ────────────────────────────────── */}
+        <div className="sec-kpi-grid">
         {/* Total Ingested Events */}
         <div className="sec-kpi-card">
           <div className="sec-kpi-content">
@@ -391,6 +441,7 @@ export default function SecurityEventsPage() {
                 <th>Event Type</th>
                 <th>Application</th>
                 <th>User Identifier</th>
+                <th>Source IP</th>
                 <th>Endpoint & Method</th>
                 <th>Result</th>
                 <th>Severity</th>
@@ -401,14 +452,14 @@ export default function SecurityEventsPage() {
             <tbody>
               {loading && events.length === 0 ? (
                 <tr>
-                  <td colSpan={9} style={{ textAlign: 'center', padding: '40px 20px', color: 'var(--sa-text-muted)' }}>
+                  <td colSpan={10} style={{ textAlign: 'center', padding: '40px 20px', color: 'var(--sa-text-muted)' }}>
                     <RefreshCw size={24} className="sa-spin" style={{ marginBottom: 8, display: 'inline-block' }} />
                     <div>Loading security events stream…</div>
                   </td>
                 </tr>
               ) : events.length === 0 ? (
                 <tr>
-                  <td colSpan={9} style={{ textAlign: 'center', padding: '48px 20px', color: 'var(--sa-text-sub)' }}>
+                  <td colSpan={10} style={{ textAlign: 'center', padding: '48px 20px', color: 'var(--sa-text-sub)' }}>
                     <Shield size={32} style={{ color: 'var(--sa-text-muted)', marginBottom: 8 }} />
                     <div style={{ fontWeight: 600, fontSize: '0.95rem', color: 'var(--sa-text)' }}>
                       No Security Events Found
@@ -461,7 +512,11 @@ export default function SecurityEventsPage() {
 
                       {/* User Identifier */}
                       <td>
-                        <div style={{ fontFamily: 'var(--sa-font-mono)', fontWeight: 600, color: evt.user_id ? 'var(--sa-text)' : 'var(--sa-text-muted)' }}>
+                        <div
+                          className="sec-user-cell"
+                          title={evt.user_id || undefined}
+                          style={{ fontFamily: 'var(--sa-font-mono)', fontWeight: 600, color: evt.user_id ? 'var(--sa-text)' : 'var(--sa-text-muted)' }}
+                        >
                           {evt.user_id || '--'}
                         </div>
                         {evt.role && (
@@ -471,11 +526,21 @@ export default function SecurityEventsPage() {
                         )}
                       </td>
 
+                      {/* Source IP Address */}
+                      <td>
+                        <span
+                          className="sec-ip-tag mono"
+                          style={{ color: evt.ip_address ? 'var(--sa-green-bright)' : 'var(--sa-text-muted)' }}
+                        >
+                          {evt.ip_address || 'Not captured'}
+                        </span>
+                      </td>
+
                       {/* Endpoint & Method */}
                       <td>
-                        <div className="sec-endpoint-tag">
+                        <div className="sec-endpoint-tag" title={`${evt.method || 'POST'} ${evt.endpoint || '/api/auth/login'}`}>
                           <span className="sec-method-badge">{evt.method || 'POST'}</span>
-                          <span>{evt.endpoint || '/api/auth/login'}</span>
+                          <span className="sec-endpoint-path">{evt.endpoint || '/api/auth/login'}</span>
                         </div>
                       </td>
 
@@ -547,6 +612,7 @@ export default function SecurityEventsPage() {
             </button>
           </div>
         </div>
+      </div>
       </div>
 
       {/* Forensic Event Details Drawer */}

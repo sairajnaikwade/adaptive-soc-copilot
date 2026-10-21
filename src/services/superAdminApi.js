@@ -6,15 +6,15 @@
  * All functions return { ok, status, data } consistent with authApi.js.
  */
 
-import { getAccessToken } from './authApi';
+import { getValidAccessToken, refreshAccessToken, clearSession } from './authApi';
 
 const BASE = '/api/super-admin';
 
 // ---------------------------------------------------------------------------
 // Generic authenticated fetch wrapper
 // ---------------------------------------------------------------------------
-async function apiFetch(method, path, body) {
-  const token = getAccessToken();
+async function apiFetch(method, path, body, isRetry = false) {
+  const token = await getValidAccessToken();
   const headers = {
     'Content-Type': 'application/json',
   };
@@ -22,18 +22,44 @@ async function apiFetch(method, path, body) {
     headers['Authorization'] = `Bearer ${token}`;
   }
 
-  const opts = { method, headers };
+  const opts = {
+    method,
+    headers,
+    credentials: 'include',
+  };
   if (body !== undefined) {
     opts.body = JSON.stringify(body);
   }
 
   try {
-    const res = await fetch(`${BASE}${path}`, opts);
+    let res = await fetch(`${BASE}${path}`, opts);
+
+    // If 401 Unauthorized occurs, try silent token refresh and retry ONCE
+    if (res.status === 401 && !isRetry) {
+      const refreshedToken = await refreshAccessToken();
+      if (refreshedToken) {
+        return await apiFetch(method, path, body, true);
+      }
+      // If refresh failed (token expired or revoked), clear session and redirect
+      clearSession();
+      if (typeof window !== 'undefined' && window.location && !window.location.pathname.includes('/login')) {
+        window.location.href = `/super-admin/login?session=expired`;
+      }
+    }
+
     let data;
     try {
       data = await res.json();
     } catch {
-      data = { success: false, error: 'Server returned an unexpected response.' };
+      if (res.status === 429) {
+        data = { success: false, error: 'Too many requests. Please wait a moment and try again.' };
+      } else {
+        data = { success: false, error: 'Server returned an unexpected response.' };
+      }
+    }
+
+    if (res.status === 429 && (!data || !data.error)) {
+      data = { success: false, error: 'Too many requests. Please wait a moment and try again.' };
     }
 
     if (!res.ok) {
@@ -160,6 +186,11 @@ export async function disableUser(id) {
 /** DELETE /api/super-admin/users/:id */
 export async function deleteUser(id) {
   return apiFetch('DELETE', `/users/${id}`);
+}
+
+/** DELETE /api/super-admin/websites/:websiteId/users/:userId */
+export async function deleteWebsiteUser(websiteId, userId) {
+  return apiFetch('DELETE', `/websites/${websiteId}/users/${userId}`);
 }
 
 // ---------------------------------------------------------------------------

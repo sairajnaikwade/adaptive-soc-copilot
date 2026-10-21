@@ -3,6 +3,7 @@ import '../../SuperAdmin.css';
 import './ClientSecurity.css';
 import ClientSidebar from './ClientSidebar';
 import ClientTopbar from './ClientTopbar';
+import { initRealtimeConnection } from '../../services/realtimeClient';
 
 export default function ClientLayout({
   pageTitle = 'Security Command Center',
@@ -44,6 +45,7 @@ export default function ClientLayout({
   }
 
   useEffect(() => {
+    initRealtimeConnection();
     const handler = () => { if (window.innerWidth > 900) setMobileOpen(false); };
     window.addEventListener('resize', handler);
     return () => window.removeEventListener('resize', handler);
