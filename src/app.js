@@ -70,26 +70,26 @@ app.use(express.json({ limit: '10kb' })); // Limit body size to prevent abuse
 app.use(express.urlencoded({ extended: true, limit: '10kb' }));
 
 // ---------------------------------------------------------------------------
-// Global rate limiter (fallback — specific routes have tighter limits)
+// Rate limiting middleware
 // ---------------------------------------------------------------------------
-app.use(rateLimit({
-  windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 200,
-  standardHeaders: true,
-  legacyHeaders: false,
-}));
+const { healthLimiter, globalLimiter } = require('./middleware/rateLimiter');
 
 // ---------------------------------------------------------------------------
-// Health check
+// Health check — isolated from dashboard/client rate limiting
 // ---------------------------------------------------------------------------
-app.get('/api/health', async (req, res) => {
+const { getRealtimeHealth } = require('./services/realtimeService');
+
+app.get('/api/health', healthLimiter, async (req, res) => {
   try {
     await pool.query('SELECT 1');
+    const realtimeStats = getRealtimeHealth();
     res.json({
       status: 'ok',
       timestamp: new Date().toISOString(),
       database: 'connected',
       service: 'SOC CoPilot API',
+      realtime: realtimeStats,
+      monitoring: '24/7 autonomous active',
     });
   } catch {
     res.status(503).json({
@@ -98,6 +98,11 @@ app.get('/api/health', async (req, res) => {
     });
   }
 });
+
+// ---------------------------------------------------------------------------
+// Global rate limiter fallback
+// ---------------------------------------------------------------------------
+app.use(globalLimiter);
 
 // ---------------------------------------------------------------------------
 // Routes

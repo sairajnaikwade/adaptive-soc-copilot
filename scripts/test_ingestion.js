@@ -72,87 +72,99 @@ async function runIngestionTest() {
     process.exit(1);
   }
 
-  // 1. Prepare sample telemetry event payload
-  const sampleEvent = {
-    event_id: process.env.SOC_TEST_EVENT_ID || 'test-login-failure-001',
-    website_id: websiteId,
-    event_type: 'LOGIN_FAILURE',
-    user_id: 'TEST-STUDENT-001',
-    role: 'STUDENT',
-    resource_type: 'AUTHENTICATION',
-    endpoint: '/api/auth/login',
-    method: 'POST',
-    result: 'FAILURE',
-    timestamp: new Date().toISOString(),
-  };
-
-  const payloadString = JSON.stringify(sampleEvent);
-
-  // 2. Generate current Unix epoch millisecond timestamp
-  const timestamp = Date.now().toString();
-
-  // 3. Compute HMAC Key:
-  // Ingestion server stores secret_key_hash = SHA256(secretKey).
-  // The server computes HMAC using website.secret_key_hash as the HMAC secret key.
+  const burstCount = Math.max(1, parseInt(process.env.SOC_TEST_BURST_COUNT || '1', 10));
   const hmacSecretKey = crypto.createHash('sha256').update(secretKey.trim()).digest('hex');
 
-  // 4. Generate canonical message and HMAC-SHA256 signature
-  const canonicalMessage = `${timestamp}.${payloadString}`;
-  const signature = crypto
-    .createHmac('sha256', hmacSecretKey)
-    .update(canonicalMessage)
-    .digest('hex');
+  console.log(`\n══════════════════════════════════════════════════════════`);
+  console.log(`  SOC Ingestion Test — Sending ${burstCount} Event(s)`);
+  console.log(`  Target Endpoint : ${endpointUrl}`);
+  console.log(`  Website ID      : ${websiteId}`);
+  console.log(`  Source IP       : ${process.env.SOC_TEST_CLIENT_IP || '203.0.113.195'}`);
+  console.log(`  Target User     : ${process.env.SOC_TEST_USER_ID || 'TEST-STUDENT-001'}`);
+  console.log(`══════════════════════════════════════════════════════════\n`);
 
-  // 5. Send HTTP POST request to ingestion endpoint
-  const url = new URL(endpointUrl);
-  const isHttps = url.protocol === 'https:';
-  const clientModule = isHttps ? https : http;
+  for (let i = 1; i <= burstCount; i++) {
+    const timestamp = (Date.now() + (i - 1) * 100).toString();
+    const eventId = process.env.SOC_TEST_EVENT_ID
+      ? `${process.env.SOC_TEST_EVENT_ID}-${i}`
+      : `test-login-failure-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`;
 
-  const headers = {
-    'Content-Type': 'application/json',
-    'Content-Length': Buffer.byteLength(payloadString),
-    'X-SOC-API-Key': apiKey.trim(),
-    'X-SOC-Timestamp': timestamp,
-    'X-SOC-Signature': signature,
-  };
+    const sampleEvent = {
+      event_id: eventId,
+      website_id: websiteId,
+      event_type: process.env.SOC_TEST_EVENT_TYPE || 'LOGIN_FAILURE',
+      user_id: process.env.SOC_TEST_USER_ID || 'TEST-STUDENT-001',
+      ip_address: process.env.SOC_TEST_CLIENT_IP || '203.0.113.195',
+      role: 'STUDENT',
+      resource_type: 'AUTHENTICATION',
+      endpoint: '/api/auth/login',
+      method: 'POST',
+      result: process.env.SOC_TEST_RESULT || 'FAILURE',
+      timestamp: new Date().toISOString(),
+    };
 
-  const reqOptions = {
-    hostname: url.hostname,
-    port: url.port || (isHttps ? 443 : 80),
-    path: url.pathname + (url.search || ''),
-    method: 'POST',
-    headers,
-  };
+    const payloadString = JSON.stringify(sampleEvent);
+    const canonicalMessage = `${timestamp}.${payloadString}`;
+    const signature = crypto
+      .createHmac('sha256', hmacSecretKey)
+      .update(canonicalMessage)
+      .digest('hex');
 
-  console.log('SOC ingestion test');
-  console.log(`Target Endpoint: ${endpointUrl}`);
-  console.log(`Website: ${websiteId}`);
-  console.log(`Event: ${sampleEvent.event_type}`);
+    const url = new URL(endpointUrl);
+    const isHttps = url.protocol === 'https:';
+    const clientModule = isHttps ? https : http;
 
-  const req = clientModule.request(reqOptions, (res) => {
-    let responseBody = '';
-    res.on('data', (chunk) => {
-      responseBody += chunk;
+    const headers = {
+      'Content-Type': 'application/json',
+      'Content-Length': Buffer.byteLength(payloadString),
+      'X-SOC-API-Key': apiKey.trim(),
+      'X-SOC-Timestamp': timestamp,
+      'X-SOC-Signature': signature,
+    };
+
+    const reqOptions = {
+      hostname: url.hostname,
+      port: url.port || (isHttps ? 443 : 80),
+      path: url.pathname + (url.search || ''),
+      method: 'POST',
+      headers,
+    };
+
+    await new Promise((resolve) => {
+      const req = clientModule.request(reqOptions, (res) => {
+        let responseBody = '';
+        res.on('data', (chunk) => { responseBody += chunk; });
+        res.on('end', () => {
+          console.log(`[${i}/${burstCount}] Event: ${eventId} -> HTTP ${res.statusCode}`);
+          try {
+            const parsed = JSON.parse(responseBody);
+            if (parsed.success) {
+              console.log(`      ✅ Status: Ingested (${parsed.event_id || eventId})`);
+            } else {
+              console.log(`      ❌ Status: ${parsed.error || 'Failed'}`);
+            }
+          } catch {
+            console.log(`      Response: ${responseBody.slice(0, 80)}`);
+          }
+          resolve();
+        });
+      });
+
+      req.on('error', (err) => {
+        console.error(`[${i}/${burstCount}] Request Error: ${err.message}`);
+        resolve();
+      });
+
+      req.write(payloadString);
+      req.end();
     });
 
-    res.on('end', () => {
-      console.log(`HTTP Status: ${res.statusCode}`);
-      try {
-        const parsed = JSON.parse(responseBody);
-        console.log('Response:', JSON.stringify(parsed, null, 2));
-      } catch {
-        console.log('Response:', responseBody);
-      }
-    });
-  });
+    if (i < burstCount) {
+      await new Promise(r => setTimeout(r, 200));
+    }
+  }
 
-  req.on('error', (err) => {
-    console.error(`HTTP Request Error: ${err.message}`);
-    console.error(`Failed to reach endpoint: ${endpointUrl}`);
-  });
-
-  req.write(payloadString);
-  req.end();
+  console.log(`\n✨ Finished dispatching ${burstCount} telemetry events.`);
 }
 
 runIngestionTest();

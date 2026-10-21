@@ -11,36 +11,89 @@
  * POST /api/auth/reset-password     — Apply new password (requires verified reset OTP)
  */
 const express = require('express');
+const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
-const rateLimit = require('express-rate-limit');
 
 const { query } = require('../db/pool');
 const { generateOtp, hashOtp, verifyOtp } = require('../services/otpService');
 const { sendOtpEmail } = require('../services/emailService');
 const { logEvent } = require('../services/auditService');
 const { authenticateToken } = require('../middleware/auth');
+const { loginLimiter, otpLimiter } = require('../middleware/rateLimiter');
 
 const router = express.Router();
 
 // ---------------------------------------------------------------------------
-// Rate limiters
+// Constants & Refresh Token Settings
 // ---------------------------------------------------------------------------
-const loginLimiter = rateLimit({
-  windowMs: parseInt(process.env.RATE_LIMIT_WINDOW_MS || '900000'),
-  max: parseInt(process.env.RATE_LIMIT_MAX_LOGIN || '10'),
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { success: false, error: 'Too many login attempts. Please try again in 15 minutes.' },
-});
+const REFRESH_COOKIE_NAME        = 'soc_refresh_token';
+const REFRESH_TOKEN_EXPIRY_MS    = 7 * 24 * 60 * 60 * 1000; // 7 days
 
-const otpLimiter = rateLimit({
-  windowMs: parseInt(process.env.RATE_LIMIT_WINDOW_MS || '900000'),
-  max: parseInt(process.env.RATE_LIMIT_MAX_OTP || '15'),
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { success: false, error: 'Too many OTP requests. Please wait before trying again.' },
-});
+function getRefreshCookieOptions(rememberMe = true) {
+  const isProd = process.env.NODE_ENV === 'production';
+  const opts = {
+    httpOnly: true,
+    secure: isProd,
+    sameSite: 'lax',
+    path: '/',
+  };
+  if (rememberMe) {
+    opts.maxAge = REFRESH_TOKEN_EXPIRY_MS;
+  }
+  return opts;
+}
+
+function parseCookies(req) {
+  const header = req.headers?.cookie;
+  if (!header || typeof header !== 'string') return {};
+  const cookies = {};
+  header.split(';').forEach((cookie) => {
+    const parts = cookie.split('=');
+    const name = parts[0]?.trim();
+    if (name) {
+      cookies[name] = decodeURIComponent(parts.slice(1).join('=').trim());
+    }
+  });
+  return cookies;
+}
+
+let rtTableInitialized = false;
+async function ensureRefreshTokensTable() {
+  if (rtTableInitialized) return;
+  try {
+    await query(`
+      CREATE TABLE IF NOT EXISTS refresh_tokens (
+        id          UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+        user_id     UUID        NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        token_hash  TEXT        NOT NULL,
+        expires_at  TIMESTAMPTZ NOT NULL,
+        created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS idx_rt_user_id ON refresh_tokens(user_id);
+      CREATE INDEX IF NOT EXISTS idx_rt_token_hash ON refresh_tokens(token_hash);
+    `);
+    rtTableInitialized = true;
+  } catch (err) {
+    console.error('[Auth] Failed to ensure refresh_tokens table:', err.message);
+  }
+}
+
+async function createAndStoreRefreshToken(userId, res, rememberMe = true) {
+  await ensureRefreshTokensTable();
+  const rawToken = crypto.randomBytes(40).toString('hex');
+  const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+  const expiresAt = new Date(Date.now() + REFRESH_TOKEN_EXPIRY_MS);
+
+  await query(
+    `INSERT INTO refresh_tokens (user_id, token_hash, expires_at)
+     VALUES ($1, $2, $3)`,
+    [userId, tokenHash, expiresAt]
+  );
+
+  res.cookie(REFRESH_COOKIE_NAME, rawToken, getRefreshCookieOptions(rememberMe));
+  return rawToken;
+}
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -58,7 +111,7 @@ function getClientIp(req) {
 
 function signAccessToken(user) {
   const envExp = (process.env.JWT_ACCESS_EXPIRES || '').trim();
-  const expiresIn = (!envExp || envExp === '0m' || envExp === '0s' || envExp === '0') ? '15m' : envExp;
+  const expiresIn = (!envExp || envExp === '0m' || envExp === '0s' || envExp === '0') ? '8h' : envExp;
   return jwt.sign(
     {
       userId:   user.id,
@@ -99,12 +152,14 @@ async function issueOtp(userId, purpose) {
 
 // ---------------------------------------------------------------------------
 // POST /api/auth/login
-// Body: { email, password, loginType? }
+// Body: { email, password, loginType?, role?, accountId? }
 //   loginType = 'super-admin' enforces that only SUPER_ADMIN can proceed
+//   loginType = 'client' enforces that SUPER_ADMIN accounts are excluded
+//   accountId: optional explicit account ID when disambiguating multi-role accounts
 // ---------------------------------------------------------------------------
 router.post('/login', loginLimiter, async (req, res) => {
   const ip = getClientIp(req);
-  const { email, password, loginType } = req.body;
+  const { email, password, loginType, role: requestedRole, accountId } = req.body;
 
   if (!email || typeof email !== 'string') {
     return res.status(400).json({ success: false, error: 'Email is required.' });
@@ -117,9 +172,13 @@ router.post('/login', loginLimiter, async (req, res) => {
   const INVALID_MSG = 'Invalid email or password.';
 
   try {
+    // 1. Fetch all accounts associated with this email
     const result = await query(
-      `SELECT id, client_id, name, email, password_hash, role, is_active
-         FROM users WHERE email = $1 LIMIT 1`,
+      `SELECT u.id, u.client_id, u.name, u.email, u.password_hash, u.role, u.is_active,
+              c.name AS client_name, c.is_active AS client_is_active
+         FROM users u
+         LEFT JOIN clients c ON u.client_id = c.id
+        WHERE LOWER(u.email) = $1`,
       [normalizedEmail]
     );
 
@@ -128,41 +187,112 @@ router.post('/login', loginLimiter, async (req, res) => {
       return res.status(401).json({ success: false, error: INVALID_MSG });
     }
 
-    const user = result.rows[0];
+    // 2. Filter candidates by portal type
+    let candidateAccounts = result.rows;
 
-    if (!user.is_active) {
-      await logEvent(user.id, 'login_attempt', ip, { reason: 'account_inactive' });
+    if (loginType === 'super-admin') {
+      candidateAccounts = candidateAccounts.filter((u) => u.role === 'SUPER_ADMIN');
+      if (candidateAccounts.length === 0) {
+        await logEvent(null, 'login_attempt', ip, { reason: 'wrong_login_portal' });
+        return res.status(401).json({ success: false, error: INVALID_MSG });
+      }
+    } else if (loginType === 'client') {
+      candidateAccounts = candidateAccounts.filter((u) => u.role !== 'SUPER_ADMIN');
+      if (candidateAccounts.length === 0) {
+        await logEvent(null, 'login_attempt', ip, { reason: 'super_admin_on_client_portal' });
+        return res.status(401).json({ success: false, error: INVALID_MSG });
+      }
+    }
+
+    // 3. Filter active accounts
+    const activeCandidates = candidateAccounts.filter((u) => {
+      if (!u.is_active) return false;
+      // If client account, organization must also be active
+      if (u.client_id && u.client_is_active === false) return false;
+      return true;
+    });
+
+    if (activeCandidates.length === 0) {
+      await logEvent(candidateAccounts[0]?.id || null, 'login_attempt', ip, { reason: 'account_inactive' });
       return res.status(403).json({
         success: false,
-        error: 'Your account has been disabled. Please contact your administrator.',
+        error: 'Your account or organization has been disabled. Please contact your administrator.',
       });
     }
 
-    // Portal guards — backend enforces, never trusts frontend
-    if (loginType === 'super-admin' && user.role !== 'SUPER_ADMIN') {
-      await logEvent(user.id, 'login_attempt', ip, { reason: 'wrong_login_portal' });
-      return res.status(401).json({ success: false, error: INVALID_MSG });
+    // 4. Verify password for active candidate accounts
+    const verifiedAccounts = [];
+    for (const candidate of activeCandidates) {
+      const isMatch = await bcrypt.compare(password, candidate.password_hash);
+      if (isMatch) {
+        verifiedAccounts.push(candidate);
+      }
     }
-    if (loginType === 'client' && user.role === 'SUPER_ADMIN') {
-      await logEvent(user.id, 'login_attempt', ip, { reason: 'super_admin_on_client_portal' });
+
+    if (verifiedAccounts.length === 0) {
+      await logEvent(activeCandidates[0]?.id || null, 'password_failed', ip, {});
       return res.status(401).json({ success: false, error: INVALID_MSG });
     }
 
-    const passwordMatch = await bcrypt.compare(password, user.password_hash);
-    if (!passwordMatch) {
-      await logEvent(user.id, 'password_failed', ip, {});
-      return res.status(401).json({ success: false, error: INVALID_MSG });
+    // 5. Account resolution
+    let selectedUser = null;
+
+    if (accountId) {
+      // Browser supplied an explicit accountId — verify it is strictly within the verified accounts
+      selectedUser = verifiedAccounts.find((a) => a.id === accountId);
+      if (!selectedUser) {
+        await logEvent(null, 'login_attempt', ip, { reason: 'unauthorized_account_id' });
+        return res.status(401).json({ success: false, error: INVALID_MSG });
+      }
+    } else if (verifiedAccounts.length === 1) {
+      // Exactly one matching account
+      selectedUser = verifiedAccounts[0];
+    } else {
+      // Multiple verified accounts exist for this email
+      // Check if requestedRole uniquely disambiguates
+      if (requestedRole) {
+        const normRequestedRole = requestedRole.trim().toUpperCase().replace('-', '_');
+        const roleMatches = verifiedAccounts.filter((a) => a.role === normRequestedRole);
+        if (roleMatches.length === 1) {
+          selectedUser = roleMatches[0];
+        }
+      }
+
+      // If still ambiguous or no unique selection, return safe account selection choices
+      if (!selectedUser) {
+        return res.json({
+          success: true,
+          requiresAccountSelection: true,
+          accounts: verifiedAccounts.map((a) => ({
+            id: a.id,
+            role: a.role,
+            name: a.name,
+            clientId: a.client_id,
+            clientName: a.client_name || (a.role === 'SUPER_ADMIN' ? 'Platform Administration' : 'Client Organization'),
+          })),
+          message: 'Multiple accounts found for this email. Please select an account to continue.',
+        });
+      }
     }
 
-    // Issue a LOGIN OTP
-    const otp = await issueOtp(user.id, 'LOGIN');
-    await sendOtpEmail({ to: user.email, otp, userName: user.name, role: user.role, purpose: 'LOGIN' });
-    await logEvent(user.id, 'otp_sent', ip, { purpose: 'LOGIN' });
+    // 6. Issue a LOGIN OTP for the securely verified and selected account
+    const otp = await issueOtp(selectedUser.id, 'LOGIN');
+    await sendOtpEmail({
+      to: selectedUser.email,
+      otp,
+      userName: selectedUser.name,
+      role: selectedUser.role,
+      purpose: 'LOGIN',
+    });
+    await logEvent(selectedUser.id, 'otp_sent', ip, { purpose: 'LOGIN', role: selectedUser.role });
 
     return res.json({
       success:     true,
       requiresOtp: true,
-      message:     `A 4-digit verification code has been sent to ${user.email}.`,
+      accountId:   selectedUser.id,
+      role:        selectedUser.role,
+      clientName:  selectedUser.client_name || null,
+      message:     `A 4-digit verification code has been sent to ${selectedUser.email}.`,
     });
   } catch (err) {
     console.error('[Auth] /login error:', err.message);
@@ -172,12 +302,12 @@ router.post('/login', loginLimiter, async (req, res) => {
 
 // ---------------------------------------------------------------------------
 // POST /api/auth/verify-otp
-// Body: { email, otp }
-// Verifies a LOGIN-purpose OTP and issues a JWT.
+// Body: { email, otp, accountId? }
+// Verifies a LOGIN-purpose OTP and issues a JWT for the verified account.
 // ---------------------------------------------------------------------------
 router.post('/verify-otp', otpLimiter, async (req, res) => {
   const ip = getClientIp(req);
-  const { email, otp } = req.body;
+  const { email, otp, accountId, rememberMe = true } = req.body;
 
   if (!email || !otp) {
     return res.status(400).json({ success: false, error: 'Email and OTP are required.' });
@@ -191,11 +321,53 @@ router.post('/verify-otp', otpLimiter, async (req, res) => {
   }
 
   try {
-    const userResult = await query(
-      `SELECT id, client_id, name, email, role, is_active
-         FROM users WHERE email = $1 LIMIT 1`,
-      [normalizedEmail]
-    );
+    let userResult;
+
+    if (accountId) {
+      // Look up specific account by id and normalized email
+      userResult = await query(
+        `SELECT u.id, u.client_id, u.name, u.email, u.role, u.is_active,
+                c.is_active AS client_is_active
+           FROM users u
+           LEFT JOIN clients c ON u.client_id = c.id
+          WHERE u.id = $1 AND LOWER(u.email) = $2
+          LIMIT 1`,
+        [accountId, normalizedEmail]
+      );
+    } else {
+      // Fallback: look up by active LOGIN OTP
+      userResult = await query(
+        `SELECT u.id, u.client_id, u.name, u.email, u.role, u.is_active,
+                c.is_active AS client_is_active
+           FROM users u
+           JOIN otp_verifications ov ON ov.user_id = u.id
+           LEFT JOIN clients c ON u.client_id = c.id
+          WHERE LOWER(u.email) = $1
+            AND ov.purpose = 'LOGIN'
+            AND ov.verified = FALSE
+            AND ov.expires_at > NOW()
+          ORDER BY ov.created_at DESC
+          LIMIT 1`,
+        [normalizedEmail]
+      );
+
+      // If no active OTP was found via join, check if there's only 1 matching user
+      if (userResult.rows.length === 0) {
+        userResult = await query(
+          `SELECT u.id, u.client_id, u.name, u.email, u.role, u.is_active,
+                  c.is_active AS client_is_active
+             FROM users u
+             LEFT JOIN clients c ON u.client_id = c.id
+            WHERE LOWER(u.email) = $1
+            LIMIT 2`,
+          [normalizedEmail]
+        );
+        // Only safe if exactly 1 user exists
+        if (userResult.rows.length !== 1) {
+          userResult = { rows: [] };
+        }
+      }
+    }
 
     if (userResult.rows.length === 0) {
       return res.status(401).json({ success: false, error: 'Invalid OTP.' });
@@ -203,11 +375,11 @@ router.post('/verify-otp', otpLimiter, async (req, res) => {
 
     const user = userResult.rows[0];
 
-    if (!user.is_active) {
+    if (!user.is_active || (user.client_id && user.client_is_active === false)) {
       return res.status(403).json({ success: false, error: 'Your account has been disabled.' });
     }
 
-    // Find latest unverified, unexpired LOGIN OTP
+    // Find latest unverified, unexpired LOGIN OTP for this specific user
     const otpResult = await query(
       `SELECT id, otp_hash, expires_at, attempt_count
          FROM otp_verifications
@@ -273,14 +445,15 @@ router.post('/verify-otp', otpLimiter, async (req, res) => {
     // Mark OTP as used
     await query(`UPDATE otp_verifications SET verified = TRUE WHERE id = $1`, [otpRecord.id]);
 
-    // Update last login timestamp
+    // Update last login timestamp for this specific account
     await query(
       `UPDATE users SET last_login_at = NOW(), updated_at = NOW() WHERE id = $1`,
       [user.id]
     );
 
     const accessToken = signAccessToken(user);
-    await logEvent(user.id, 'login_success', ip, { role: user.role });
+    await createAndStoreRefreshToken(user.id, res, Boolean(rememberMe));
+    await logEvent(user.id, 'login_success', ip, { role: user.role, client_id: user.client_id });
 
     return res.json({
       success:       true,
@@ -301,12 +474,13 @@ router.post('/verify-otp', otpLimiter, async (req, res) => {
 });
 
 // ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
 // POST /api/auth/resend-otp
-// Body: { email, purpose? }  (purpose defaults to 'LOGIN')
+// Body: { email, purpose?, accountId? }  (purpose defaults to 'LOGIN')
 // ---------------------------------------------------------------------------
 router.post('/resend-otp', otpLimiter, async (req, res) => {
   const ip = getClientIp(req);
-  const { email } = req.body;
+  const { email, accountId } = req.body;
   const purpose = req.body.purpose === 'PASSWORD_RESET' ? 'PASSWORD_RESET' : 'LOGIN';
 
   if (!email) {
@@ -316,10 +490,35 @@ router.post('/resend-otp', otpLimiter, async (req, res) => {
   const normalizedEmail = email.trim().toLowerCase();
 
   try {
-    const userResult = await query(
-      `SELECT id, name, email, role, is_active FROM users WHERE email = $1 LIMIT 1`,
-      [normalizedEmail]
-    );
+    let userResult;
+
+    if (accountId) {
+      userResult = await query(
+        `SELECT id, name, email, role, is_active FROM users WHERE id = $1 AND LOWER(email) = $2 LIMIT 1`,
+        [accountId, normalizedEmail]
+      );
+    } else {
+      // Find account with most recent OTP for this purpose, or unique active user
+      userResult = await query(
+        `SELECT u.id, u.name, u.email, u.role, u.is_active
+           FROM users u
+           JOIN otp_verifications ov ON ov.user_id = u.id
+          WHERE LOWER(u.email) = $1 AND ov.purpose = $2
+          ORDER BY ov.created_at DESC
+          LIMIT 1`,
+        [normalizedEmail, purpose]
+      );
+
+      if (userResult.rows.length === 0) {
+        userResult = await query(
+          `SELECT id, name, email, role, is_active FROM users WHERE LOWER(email) = $1 LIMIT 2`,
+          [normalizedEmail]
+        );
+        if (userResult.rows.length !== 1) {
+          userResult = { rows: [] };
+        }
+      }
+    }
 
     if (userResult.rows.length === 0) {
       return res.json({ success: true, message: 'If the account exists, a new OTP has been sent.' });
@@ -369,28 +568,163 @@ router.post('/resend-otp', otpLimiter, async (req, res) => {
 });
 
 // ---------------------------------------------------------------------------
-// POST /api/auth/logout   (requires valid JWT)
+// POST /api/auth/refresh
+// Issues a fresh short-lived JWT access token using the HttpOnly refresh token cookie.
+// Rotates the refresh token (single-use semantics).
 // ---------------------------------------------------------------------------
-router.post('/logout', authenticateToken, async (req, res) => {
+router.post('/refresh', async (req, res) => {
   const ip = getClientIp(req);
+  await ensureRefreshTokensTable();
+
+  const cookies = parseCookies(req);
+  const rawToken = cookies[REFRESH_COOKIE_NAME] || req.body?.refreshToken;
+
+  if (!rawToken || typeof rawToken !== 'string') {
+    return res.status(401).json({
+      success: false,
+      error: 'Authentication required. No refresh token provided.',
+    });
+  }
+
+  const tokenHash = crypto.createHash('sha256').update(rawToken.trim()).digest('hex');
+
   try {
-    await logEvent(req.user.id, 'logout', ip, {});
+    const result = await query(
+      `SELECT rt.id AS token_id, rt.expires_at,
+              u.id, u.client_id, u.name, u.email, u.role, u.is_active,
+              c.is_active AS client_is_active
+         FROM refresh_tokens rt
+         JOIN users u ON rt.user_id = u.id
+         LEFT JOIN clients c ON u.client_id = c.id
+        WHERE rt.token_hash = $1
+        LIMIT 1`,
+      [tokenHash]
+    );
+
+    if (result.rows.length === 0) {
+      res.clearCookie(REFRESH_COOKIE_NAME, getRefreshCookieOptions(true));
+      return res.status(401).json({
+        success: false,
+        error: 'Invalid or revoked refresh session. Please sign in again.',
+      });
+    }
+
+    const session = result.rows[0];
+
+    // Check expiration
+    if (new Date(session.expires_at) <= new Date()) {
+      await query(`DELETE FROM refresh_tokens WHERE id = $1`, [session.token_id]);
+      res.clearCookie(REFRESH_COOKIE_NAME, getRefreshCookieOptions(true));
+      return res.status(401).json({
+        success: false,
+        error: 'Refresh session expired. Please sign in again.',
+      });
+    }
+
+    // Check user and client status
+    if (!session.is_active || (session.client_id && session.client_is_active === false)) {
+      // Invalidate all sessions for disabled user
+      await query(`DELETE FROM refresh_tokens WHERE user_id = $1`, [session.id]);
+      res.clearCookie(REFRESH_COOKIE_NAME, getRefreshCookieOptions(true));
+      await logEvent(session.id, 'session_revoked_inactive', ip, {});
+      return res.status(403).json({
+        success: false,
+        error: 'Your account or organization has been disabled.',
+      });
+    }
+
+    // Rotate refresh token (revoke current token, issue fresh one)
+    await query(`DELETE FROM refresh_tokens WHERE id = $1`, [session.token_id]);
+    await createAndStoreRefreshToken(session.id, res, true);
+
+    // Issue fresh access token
+    const accessToken = signAccessToken({
+      id: session.id,
+      email: session.email,
+      role: session.role,
+      client_id: session.client_id,
+    });
+
+    return res.json({
+      success: true,
+      accessToken,
+      user: {
+        id: session.id,
+        name: session.name,
+        email: session.email,
+        role: session.role,
+        clientId: session.client_id || null,
+      },
+    });
+  } catch (err) {
+    console.error('[Auth] /refresh error:', err.message);
+    return res.status(500).json({ success: false, error: 'Failed to refresh authentication session.' });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// POST /api/auth/logout
+// Revokes the refresh session in DB, clears the HttpOnly cookie, and invalidates auth.
+// Does NOT require a valid access token so expired sessions can always clean up cleanly.
+// ---------------------------------------------------------------------------
+router.post('/logout', async (req, res) => {
+  const ip = getClientIp(req);
+  await ensureRefreshTokensTable();
+
+  // Try extracting user from Authorization header if present
+  let userId = null;
+  const authHeader = req.headers['authorization'];
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    try {
+      const payload = jwt.verify(authHeader.slice(7).trim(), process.env.JWT_SECRET);
+      userId = payload.userId;
+    } catch {
+      // Token might be expired, which is normal on logout
+      try {
+        const decoded = jwt.decode(authHeader.slice(7).trim());
+        if (decoded?.userId) userId = decoded.userId;
+      } catch {}
+    }
+  }
+
+  // Extract refresh token from cookie or body
+  const cookies = parseCookies(req);
+  const rawToken = cookies[REFRESH_COOKIE_NAME] || req.body?.refreshToken;
+
+  try {
+    if (rawToken && typeof rawToken === 'string') {
+      const tokenHash = crypto.createHash('sha256').update(rawToken.trim()).digest('hex');
+      const rtRes = await query(`DELETE FROM refresh_tokens WHERE token_hash = $1 RETURNING user_id`, [tokenHash]);
+      if (!userId && rtRes.rows.length > 0) {
+        userId = rtRes.rows[0].user_id;
+      }
+    } else if (userId) {
+      await query(`DELETE FROM refresh_tokens WHERE user_id = $1`, [userId]);
+    }
+
+    res.clearCookie(REFRESH_COOKIE_NAME, getRefreshCookieOptions(true));
+
+    if (userId) {
+      await logEvent(userId, 'logout', ip, {});
+    }
+
     return res.json({ success: true, message: 'Signed out successfully.' });
   } catch (err) {
     console.error('[Auth] /logout error:', err.message);
+    res.clearCookie(REFRESH_COOKIE_NAME, getRefreshCookieOptions(true));
     return res.status(500).json({ success: false, error: 'Logout failed.' });
   }
 });
 
 // ---------------------------------------------------------------------------
 // POST /api/auth/forgot-password
-// Body: { email }
+// Body: { email, accountId? }
 // Generates a 4-digit PASSWORD_RESET OTP and emails it.
 // Always returns a generic message to prevent account enumeration.
 // ---------------------------------------------------------------------------
 router.post('/forgot-password', loginLimiter, async (req, res) => {
   const ip = getClientIp(req);
-  const { email } = req.body;
+  const { email, accountId } = req.body;
 
   if (!email) {
     return res.status(400).json({ success: false, error: 'Email is required.' });
@@ -400,15 +734,24 @@ router.post('/forgot-password', loginLimiter, async (req, res) => {
   const SUCCESS_MSG = 'If an account exists for this email, a verification code has been sent.';
 
   try {
-    const userResult = await query(
-      `SELECT id, name, email, role, is_active FROM users WHERE email = $1 LIMIT 1`,
-      [normalizedEmail]
-    );
+    let userResult;
+    if (accountId) {
+      userResult = await query(
+        `SELECT id, name, email, role, is_active FROM users WHERE id = $1 AND LOWER(email) = $2 AND is_active = TRUE LIMIT 1`,
+        [accountId, normalizedEmail]
+      );
+    } else {
+      userResult = await query(
+        `SELECT id, name, email, role, is_active FROM users WHERE LOWER(email) = $1 AND is_active = TRUE`,
+        [normalizedEmail]
+      );
+    }
 
-    if (userResult.rows.length === 0 || !userResult.rows[0].is_active) {
+    if (userResult.rows.length === 0) {
       return res.json({ success: true, message: SUCCESS_MSG });
     }
 
+    // Pick target user (if multiple and no accountId, use the first active row for OTP generation)
     const user = userResult.rows[0];
 
     // Enforce resend cooldown for PASSWORD_RESET
@@ -442,15 +785,12 @@ router.post('/forgot-password', loginLimiter, async (req, res) => {
 
 // ---------------------------------------------------------------------------
 // POST /api/auth/verify-reset-otp
-// Body: { email, otp }
+// Body: { email, otp, accountId? }
 // Verifies a PASSWORD_RESET OTP.
-// Does NOT issue a JWT — just confirms the OTP is correct so the frontend
-// can advance to the new-password form. The OTP stays active (verified=FALSE)
-// until /reset-password consumes it.
 // ---------------------------------------------------------------------------
 router.post('/verify-reset-otp', otpLimiter, async (req, res) => {
   const ip = getClientIp(req);
-  const { email, otp } = req.body;
+  const { email, otp, accountId } = req.body;
 
   if (!email || !otp) {
     return res.status(400).json({ success: false, error: 'Email and OTP are required.' });
@@ -464,10 +804,35 @@ router.post('/verify-reset-otp', otpLimiter, async (req, res) => {
   }
 
   try {
-    const userResult = await query(
-      `SELECT id FROM users WHERE email = $1 AND is_active = TRUE LIMIT 1`,
-      [normalizedEmail]
-    );
+    let userResult;
+    if (accountId) {
+      userResult = await query(
+        `SELECT id FROM users WHERE id = $1 AND LOWER(email) = $2 AND is_active = TRUE LIMIT 1`,
+        [accountId, normalizedEmail]
+      );
+    } else {
+      userResult = await query(
+        `SELECT u.id
+           FROM users u
+           JOIN otp_verifications ov ON ov.user_id = u.id
+          WHERE LOWER(u.email) = $1
+            AND ov.purpose = 'PASSWORD_RESET'
+            AND ov.verified = FALSE
+            AND ov.expires_at > NOW()
+          ORDER BY ov.created_at DESC
+          LIMIT 1`,
+        [normalizedEmail]
+      );
+      if (userResult.rows.length === 0) {
+        userResult = await query(
+          `SELECT id FROM users WHERE LOWER(email) = $1 AND is_active = TRUE LIMIT 2`,
+          [normalizedEmail]
+        );
+        if (userResult.rows.length !== 1) {
+          userResult = { rows: [] };
+        }
+      }
+    }
 
     if (userResult.rows.length === 0) {
       return res.status(401).json({ success: false, error: 'Invalid OTP.' });
@@ -552,12 +917,12 @@ router.post('/verify-reset-otp', otpLimiter, async (req, res) => {
 
 // ---------------------------------------------------------------------------
 // POST /api/auth/reset-password
-// Body: { email, otp, newPassword, confirmPassword }
+// Body: { email, otp, newPassword, confirmPassword, accountId? }
 // Verifies the PASSWORD_RESET OTP one final time, then applies the new password.
 // ---------------------------------------------------------------------------
 router.post('/reset-password', otpLimiter, async (req, res) => {
   const ip = getClientIp(req);
-  const { email, otp, newPassword, confirmPassword } = req.body;
+  const { email, otp, newPassword, confirmPassword, accountId } = req.body;
 
   if (!email || !otp || !newPassword) {
     return res.status(400).json({
@@ -588,10 +953,35 @@ router.post('/reset-password', otpLimiter, async (req, res) => {
   }
 
   try {
-    const userResult = await query(
-      `SELECT id FROM users WHERE email = $1 AND is_active = TRUE LIMIT 1`,
-      [normalizedEmail]
-    );
+    let userResult;
+    if (accountId) {
+      userResult = await query(
+        `SELECT id FROM users WHERE id = $1 AND LOWER(email) = $2 AND is_active = TRUE LIMIT 1`,
+        [accountId, normalizedEmail]
+      );
+    } else {
+      userResult = await query(
+        `SELECT u.id
+           FROM users u
+           JOIN otp_verifications ov ON ov.user_id = u.id
+          WHERE LOWER(u.email) = $1
+            AND ov.purpose = 'PASSWORD_RESET'
+            AND ov.verified = FALSE
+            AND ov.expires_at > NOW()
+          ORDER BY ov.created_at DESC
+          LIMIT 1`,
+        [normalizedEmail]
+      );
+      if (userResult.rows.length === 0) {
+        userResult = await query(
+          `SELECT id FROM users WHERE LOWER(email) = $1 AND is_active = TRUE LIMIT 2`,
+          [normalizedEmail]
+        );
+        if (userResult.rows.length !== 1) {
+          userResult = { rows: [] };
+        }
+      }
+    }
 
     if (userResult.rows.length === 0) {
       return res.status(400).json({ success: false, error: 'Invalid or expired OTP.' });
@@ -640,10 +1030,19 @@ router.post('/reset-password', otpLimiter, async (req, res) => {
     // Hash and apply new password
     const newHash = await bcrypt.hash(newPassword, 12);
 
-    await query(
-      `UPDATE users SET password_hash = $1, updated_at = NOW() WHERE id = $2`,
-      [newHash, user.id]
-    );
+    if (accountId) {
+      // Update specific account
+      await query(
+        `UPDATE users SET password_hash = $1, updated_at = NOW() WHERE id = $2`,
+        [newHash, accountId]
+      );
+    } else {
+      // Update all active accounts for this email so user doesn't get locked out
+      await query(
+        `UPDATE users SET password_hash = $1, updated_at = NOW() WHERE LOWER(email) = $2 AND is_active = TRUE`,
+        [newHash, normalizedEmail]
+      );
+    }
 
     // Consume the OTP
     await query(

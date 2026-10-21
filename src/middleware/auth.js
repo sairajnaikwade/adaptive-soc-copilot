@@ -19,8 +19,12 @@ const { query } = require('../db/pool');
 // ---------------------------------------------------------------------------
 function extractToken(req) {
   const authHeader = req.headers['authorization'];
-  if (authHeader && authHeader.startsWith('Bearer ')) {
-    return authHeader.slice(7);
+  if (authHeader && typeof authHeader === 'string') {
+    const parts = authHeader.trim().split(/\s+/);
+    if (parts.length === 2 && parts[0].toLowerCase() === 'bearer') {
+      const t = parts[1].trim();
+      return (t && t !== 'null' && t !== 'undefined') ? t : null;
+    }
   }
   return null;
 }

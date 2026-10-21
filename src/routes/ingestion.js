@@ -16,8 +16,13 @@ const crypto = require('crypto');
 const { query } = require('../db/pool');
 const { logEvent } = require('../services/auditService');
 const { recordSecurityEvent } = require('../services/securityEventService');
+const { processSecurityTelemetry } = require('../services/threatEngine');
+const { ingestionLimiter } = require('../middleware/rateLimiter');
 
 const router = express.Router();
+
+// Apply API-key hash aware rate limiter for telemetry ingestion
+router.use(ingestionLimiter);
 
 router.post('/events', async (req, res) => {
   const apiKey = req.headers['x-soc-api-key'];
@@ -36,7 +41,7 @@ router.post('/events', async (req, res) => {
     // 2. Lookup website by hashed API Key (including client_id for multi-tenant binding)
     const apiKeyHash = crypto.createHash('sha256').update(apiKey).digest('hex');
     const webRes = await query(
-      `SELECT id, website_id, name, client_id, status, integration_status, secret_key_hash
+      `SELECT id, website_id, name, website_name, website_url, client_id, status, integration_status, secret_key_hash
        FROM websites
        WHERE api_key_hash = $1
        LIMIT 1`,
@@ -133,12 +138,46 @@ router.post('/events', async (req, res) => {
     });
 
     const eventId = recorded ? recorded.event_id : (req.body.event_id || `evt_${crypto.randomBytes(8).toString('hex')}`);
+    const resolvedIp = recorded?.ip_address || req.body.ip_address || req.body.ip || null;
 
-    // 9. Record in system audit log
-    await logEvent(null, req.body.event_type || 'SECURITY_EVENT', req.ip, {
+    if (recorded?.is_duplicate) {
+      console.log(`[SOC Ingestion] ℹ️ Duplicate event_id detected (${eventId}) for ${website.website_id}. Acknowledging idempotently.`);
+      return res.status(200).json({
+        success: true,
+        message: 'Event already ingested (idempotent duplicate).',
+        event_id: eventId,
+        website_id: website.website_id,
+        is_duplicate: true,
+        timestamp: new Date().toISOString(),
+      });
+    }
+
+    console.log(`[SOC Ingestion] 📥 ${req.body.event_type || 'SECURITY_EVENT'} received for ${website.website_id} (${website.name || website.website_name}) | User: ${req.body.user_id || req.body.userId || 'anonymous'} | IP: ${resolvedIp || 'Not captured'} | Result: ${req.body.result || 'FAILURE'}`);
+    console.log(`[SOC Ingestion] 💾 Event persisted (ID: ${eventId}) | Triggering 24/7 Threat Engine & SSE broadcast to tenant ${website.client_id}...`);
+
+    // Attach website details for downstream threat engine & real-time broadcast
+    const eventForBroadcast = {
+      ...(recorded || { id: eventId, event_id: eventId, ...req.body }),
+      ip_address: resolvedIp,
+      website_name: website.name || website.website_name,
+      website_url: website.website_url,
+    };
+
+    // 9. Asynchronously execute 24/7 Security Intelligence, Trust Scoring, Threat Confidence & Real-time Broadcasting
+    processSecurityTelemetry({
+      website,
+      recordedEvent: eventForBroadcast,
+      rawPayload: req.body,
+    }).catch((err) => {
+      console.warn('[Ingestion] Asynchronous threat intelligence processing warning:', err.message);
+    });
+
+    // 10. Record in system audit log with verified client source IP
+    await logEvent(null, req.body.event_type || 'SECURITY_EVENT', resolvedIp || req.ip, {
       website_id: website.website_id,
-      website_name: website.name,
+      website_name: website.name || website.website_name,
       event_id: eventId,
+      source_ip: resolvedIp,
       ...req.body,
     });
 

@@ -11,12 +11,13 @@ const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const { query, pool } = require('../db/pool');
 const { authenticateToken, requireRole } = require('../middleware/auth');
+const { superAdminLimiter } = require('../middleware/rateLimiter');
 const { logEvent } = require('../services/auditService');
 
 const router = express.Router();
 
-// Apply SUPER_ADMIN authorization to all routes in this router
-router.use(authenticateToken, requireRole('SUPER_ADMIN'));
+// Apply SUPER_ADMIN authorization and session-aware rate limiting
+router.use(authenticateToken, requireRole('SUPER_ADMIN'), superAdminLimiter);
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -228,6 +229,46 @@ async function ensureClientsSchema(dbClient) {
     }
   } catch (err) {
     console.warn('[SuperAdmin] Clients schema ensure notice:', err.message);
+  }
+}
+
+let usersSchemaEnsured = false;
+/**
+ * Automatically ensure that the PostgreSQL `users` table has scoped uniqueness constraints.
+ * Safely and idempotently drops legacy global uniqueness constraint on users.email if it exists,
+ * allowing multi-role account registration with the same normalized email address.
+ */
+async function ensureUsersSchema(dbClient) {
+  if (usersSchemaEnsured) return;
+  const q = dbClient ? dbClient.query.bind(dbClient) : query;
+  try {
+    // 1. Drop legacy global uniqueness constraint on users.email if it exists
+    await q(`ALTER TABLE users DROP CONSTRAINT IF EXISTS users_email_key`);
+    await q(`DROP INDEX IF EXISTS users_email_key`);
+
+    // 2. Ensure scoped unique indexes exist:
+    // Non-Super Admin: unique per (email, role, organization)
+    await q(`
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_role_client 
+        ON users (LOWER(email), role, client_id) 
+        WHERE client_id IS NOT NULL
+    `);
+
+    // Super Admin: unique per (email, role) where client_id IS NULL
+    await q(`
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_role_super_admin 
+        ON users (LOWER(email), role) 
+        WHERE client_id IS NULL
+    `);
+
+    await q(`CREATE INDEX IF NOT EXISTS idx_users_email_lower ON users (LOWER(email))`);
+    await q(`CREATE INDEX IF NOT EXISTS idx_users_client_id ON users (client_id)`);
+    await q(`CREATE INDEX IF NOT EXISTS idx_users_role ON users (role)`);
+
+    usersSchemaEnsured = true;
+    console.log('[SuperAdmin] ✅ Users schema and scoped uniqueness verified.');
+  } catch (err) {
+    console.warn('[SuperAdmin] Users schema ensure notice:', err.message);
   }
 }
 
@@ -985,6 +1026,118 @@ router.post('/websites/:id/disable', async (req, res) => {
 });
 
 // ---------------------------------------------------------------------------
+// DELETE /api/super-admin/websites/:websiteId/users/:userId — Delete Organization User
+// ---------------------------------------------------------------------------
+router.delete('/websites/:websiteId/users/:userId', async (req, res) => {
+  const { websiteId, userId } = req.params;
+
+  try {
+    // 1. Validate inputs
+    if (!websiteId || !userId) {
+      return res.status(400).json({ success: false, error: 'Website ID and User ID are required.' });
+    }
+
+    // 2. Lookup Website
+    const webRes = await query(
+      'SELECT id, client_id, website_id, name, website_name FROM websites WHERE id::text = $1 OR website_id = $1',
+      [websiteId]
+    );
+    if (webRes.rows.length === 0) {
+      return res.status(404).json({ success: false, error: 'Website not found.' });
+    }
+    const website = webRes.rows[0];
+
+    if (!website.client_id) {
+      return res.status(400).json({
+        success: false,
+        error: 'Website is not associated with a client organization.',
+      });
+    }
+
+    // 3. Lookup Target User
+    const userRes = await query(
+      'SELECT id, name, email, role, client_id, is_active FROM users WHERE id = $1',
+      [userId]
+    );
+    if (userRes.rows.length === 0) {
+      return res.status(404).json({ success: false, error: 'User not found.' });
+    }
+    const targetUser = userRes.rows[0];
+
+    // 4. Prevent deleting the currently authenticated account
+    if (String(targetUser.id) === String(req.user?.id)) {
+      return res.status(403).json({
+        success: false,
+        error: 'Security restriction: You cannot delete your own authenticated account.',
+      });
+    }
+
+    // 5. Prevent deletion of Super Admin accounts through this endpoint
+    if (targetUser.role === 'SUPER_ADMIN') {
+      return res.status(403).json({
+        success: false,
+        error: 'Security restriction: Super Admin accounts cannot be deleted through this organization endpoint.',
+      });
+    }
+
+    // 6. Confirm user is a Client Admin or SOC Analyst
+    if (!['ADMIN', 'ANALYST'].includes(targetUser.role)) {
+      return res.status(400).json({
+        success: false,
+        error: 'Only Client Admin or SOC Analyst accounts assigned to this organization can be deleted.',
+      });
+    }
+
+    // 7. Tenant isolation check: user must belong to the website's organization
+    if (!targetUser.client_id || String(targetUser.client_id) !== String(website.client_id)) {
+      return res.status(403).json({
+        success: false,
+        error: 'Tenant isolation violation: User does not belong to the organization associated with this website.',
+      });
+    }
+
+    // 8. Safe parameterized transaction-wrapped deletion
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+
+      const delRes = await client.query('DELETE FROM users WHERE id = $1 RETURNING id', [targetUser.id]);
+      if (delRes.rowCount === 0) {
+        await client.query('ROLLBACK');
+        return res.status(404).json({ success: false, error: 'User record could not be found for deletion.' });
+      }
+
+      await client.query('COMMIT');
+    } catch (txErr) {
+      await client.query('ROLLBACK');
+      console.error('[SuperAdmin] Transaction error deleting organization user:', txErr.message);
+      return res.status(500).json({ success: false, error: 'Database transaction error occurred while deleting user.' });
+    } finally {
+      client.release();
+    }
+
+    // 9. Record deletion in management audit log (never recording passwords, tokens, or secrets)
+    await logEvent(req.user.id, 'ORGANIZATION_USER_DELETED', req.ip, {
+      deleted_user_id: targetUser.id,
+      email: targetUser.email,
+      name: targetUser.name,
+      role: targetUser.role,
+      client_id: targetUser.client_id,
+      website_id: website.website_id,
+      website_name: website.name || website.website_name,
+    });
+
+    return res.json({
+      success: true,
+      message: `${targetUser.role === 'ADMIN' ? 'Client Admin' : 'SOC Analyst'} ${targetUser.name} (${targetUser.email}) has been permanently deleted.`,
+    });
+  } catch (err) {
+    console.error('[SuperAdmin] Failed to delete organization user:', err.message);
+    return res.status(500).json({ success: false, error: 'Failed to delete user.' });
+  }
+});
+
+// ---------------------------------------------------------------------------
 // POST /api/super-admin/clients — Add Client Organization
 // ---------------------------------------------------------------------------
 router.post('/clients', async (req, res) => {
@@ -1194,6 +1347,8 @@ router.get('/users', async (req, res) => {
   const { role } = req.query;
 
   try {
+    await ensureUsersSchema();
+
     let sql = `
       SELECT u.id, u.name, u.email, u.role, u.is_active, u.created_at, u.last_login_at,
              c.name AS client_name, u.client_id
@@ -1228,7 +1383,9 @@ router.post('/users', async (req, res) => {
   const cleanEmail = (email || '').trim().toLowerCase();
   const rawRole = (role || 'ADMIN').trim().toUpperCase();
   const targetClientId = client_id || clientId || null;
-  const activeFlag = is_active !== undefined ? Boolean(is_active) : (status === 'INACTIVE' ? false : true);
+  const activeFlag = is_active !== undefined
+    ? Boolean(is_active)
+    : (status ? !['INACTIVE', 'DISABLED'].includes(status.trim().toUpperCase()) : true);
 
   if (!cleanName || !cleanEmail || !rawRole) {
     return res.status(400).json({ success: false, error: 'Name, email, and role are required.' });
@@ -1245,52 +1402,133 @@ router.post('/users', async (req, res) => {
   }
 
   // Super Admin cannot belong to a client organization
-  const finalClientId = rawRole === 'SUPER_ADMIN' ? null : (targetClientId || null);
+  const requestedClientId = rawRole === 'SUPER_ADMIN' ? null : (targetClientId || null);
 
   // Use provided password or generate secure initial temporary password
   const userPassword = (password && password.trim().length >= 6)
     ? password.trim()
     : crypto.randomBytes(16).toString('hex') + '!Aa1';
 
-  try {
-    const existing = await query('SELECT id FROM users WHERE LOWER(email) = LOWER($1)', [cleanEmail]);
-    if (existing.rows.length > 0) {
-      return res.status(400).json({ success: false, error: 'A user with this email address already exists.' });
-    }
+  // Ensure schema uniqueness constraints are active (drops legacy global users_email_key if present)
+  await ensureUsersSchema();
 
-    if (finalClientId) {
-      const clientExists = await query('SELECT id, name FROM clients WHERE id = $1', [finalClientId]);
-      if (clientExists.rows.length === 0) {
+  const dbClient = await pool.connect();
+  let resolvedClientId = null;
+
+  try {
+    // 1. Resolve and validate client organization if provided
+    if (requestedClientId && typeof requestedClientId === 'string' && requestedClientId.trim()) {
+      const cleanClientId = requestedClientId.trim();
+      const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+      let clientRes;
+      if (uuidRegex.test(cleanClientId)) {
+        clientRes = await dbClient.query('SELECT id, name FROM clients WHERE id = $1', [cleanClientId]);
+      } else {
+        clientRes = await dbClient.query(
+          'SELECT id, name FROM clients WHERE client_code = $1 OR LOWER(name) = LOWER($1)',
+          [cleanClientId]
+        );
+      }
+
+      if (clientRes.rows.length === 0) {
         return res.status(400).json({ success: false, error: 'Selected client organization does not exist.' });
       }
+      resolvedClientId = clientRes.rows[0].id;
     }
 
+    await dbClient.query('BEGIN');
+
+    // 2. Allow same email across different roles and organizations; prevent duplicate accounts for same email + role + organization
+    let existingRes;
+    if (resolvedClientId) {
+      existingRes = await dbClient.query(
+        'SELECT id FROM users WHERE LOWER(email) = LOWER($1) AND role = $2 AND client_id = $3 LIMIT 1',
+        [cleanEmail, rawRole, resolvedClientId]
+      );
+    } else {
+      existingRes = await dbClient.query(
+        'SELECT id FROM users WHERE LOWER(email) = LOWER($1) AND role = $2 AND client_id IS NULL LIMIT 1',
+        [cleanEmail, rawRole]
+      );
+    }
+
+    if (existingRes.rows.length > 0) {
+      await dbClient.query('ROLLBACK');
+      return res.status(400).json({
+        success: false,
+        error: `A user account with this email already exists for role ${rawRole}${resolvedClientId ? ' in the selected organization' : ''}.`,
+      });
+    }
+
+    // 3. Hash password securely
     const passwordHash = await bcrypt.hash(userPassword, 12);
-    const insertRes = await query(
+
+    // 4. Insert user
+    const insertRes = await dbClient.query(
       `INSERT INTO users (name, email, password_hash, role, client_id, is_active)
        VALUES ($1, $2, $3, $4, $5, $6)
        RETURNING id, name, email, role, client_id, is_active, created_at`,
-      [cleanName, cleanEmail, passwordHash, rawRole, finalClientId, activeFlag]
+      [cleanName, cleanEmail, passwordHash, rawRole, resolvedClientId, activeFlag]
     );
 
     const createdUser = insertRes.rows[0];
 
-    await logEvent(req.user.id, 'USER_CREATED', req.ip, {
-      new_user_id: createdUser.id,
-      email: cleanEmail,
-      name: cleanName,
-      role: rawRole,
-      client_id: finalClientId,
-    });
+    // 5. Record creation in audit log atomically within the same transaction
+    await dbClient.query(
+      `INSERT INTO audit_logs (user_id, event_type, ip_address, metadata)
+       VALUES ($1, $2, $3, $4)`,
+      [
+        req.user.id,
+        'USER_CREATED',
+        req.ip || null,
+        JSON.stringify({
+          new_user_id: createdUser.id,
+          email: cleanEmail,
+          name: cleanName,
+          role: rawRole,
+          client_id: resolvedClientId,
+        }),
+      ]
+    );
 
-    res.status(201).json({
+    await dbClient.query('COMMIT');
+
+    return res.status(201).json({
       success: true,
       message: `${rawRole === 'SUPER_ADMIN' ? 'Super Admin' : rawRole} account created successfully.`,
       user: createdUser,
     });
   } catch (err) {
+    await dbClient.query('ROLLBACK');
     console.error('[SuperAdmin] Failed to create user:', err.message);
-    res.status(500).json({ success: false, error: 'Failed to create user.' });
+
+    if (err.code === '23505') {
+      return res.status(400).json({
+        success: false,
+        error: `A user account with this email already exists for role ${rawRole}${resolvedClientId ? ' in the selected organization' : ''}.`,
+      });
+    }
+
+    if (err.code === '23503') {
+      return res.status(400).json({
+        success: false,
+        error: 'Selected client organization does not exist.',
+      });
+    }
+
+    if (err.code === '22P02') {
+      return res.status(400).json({
+        success: false,
+        error: 'Invalid organization identifier format.',
+      });
+    }
+
+    return res.status(500).json({
+      success: false,
+      error: 'Failed to create user account. Please try again.',
+    });
+  } finally {
+    dbClient.release();
   }
 });
 
@@ -1379,12 +1617,20 @@ router.delete('/users/:id', async (req, res) => {
   const { id } = req.params;
 
   try {
-    const existing = await query('SELECT id, name, email, role, is_active FROM users WHERE id = $1', [id]);
+    const existing = await query('SELECT id, name, email, role, client_id, is_active FROM users WHERE id = $1', [id]);
     if (existing.rows.length === 0) {
       return res.status(404).json({ success: false, error: 'User not found.' });
     }
 
     const user = existing.rows[0];
+
+    // Prevent deleting the currently authenticated account
+    if (String(user.id) === String(req.user?.id)) {
+      return res.status(403).json({
+        success: false,
+        error: 'Security restriction: You cannot delete your own authenticated account.',
+      });
+    }
 
     // Last Active Super Admin Safety enforcement
     if (user.role === 'SUPER_ADMIN') {
@@ -1401,17 +1647,35 @@ router.delete('/users/:id', async (req, res) => {
       }
     }
 
-    await query('DELETE FROM users WHERE id = $1', [id]);
+    // Safe transaction-wrapped deletion
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const delRes = await client.query('DELETE FROM users WHERE id = $1 RETURNING id', [id]);
+      if (delRes.rowCount === 0) {
+        await client.query('ROLLBACK');
+        return res.status(404).json({ success: false, error: 'User record not found during deletion.' });
+      }
+      await client.query('COMMIT');
+    } catch (txErr) {
+      await client.query('ROLLBACK');
+      console.error('[SuperAdmin] Transaction error during user deletion:', txErr.message);
+      return res.status(500).json({ success: false, error: 'Failed to delete user due to database error.' });
+    } finally {
+      client.release();
+    }
 
     await logEvent(req.user.id, 'USER_DELETED', req.ip, {
       deleted_user_id: user.id,
       email: user.email,
+      name: user.name,
       role: user.role,
+      client_id: user.client_id,
     });
 
     res.json({
       success: true,
-      message: `User ${user.name} (${user.email}) has been deleted.`,
+      message: `User ${user.name} (${user.email}) has been permanently deleted.`,
     });
   } catch (err) {
     console.error('[SuperAdmin] Failed to delete user:', err.message);

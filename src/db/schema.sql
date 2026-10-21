@@ -22,7 +22,7 @@ CREATE TABLE IF NOT EXISTS users (
   id              UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
   client_id       UUID        REFERENCES clients(id) ON DELETE SET NULL,
   name            VARCHAR(255) NOT NULL,
-  email           VARCHAR(320) UNIQUE NOT NULL,
+  email           VARCHAR(320) NOT NULL,
   password_hash   TEXT        NOT NULL,
   role            VARCHAR(20)  NOT NULL CHECK (role IN ('SUPER_ADMIN','ADMIN','ANALYST')),
   is_active       BOOLEAN     NOT NULL DEFAULT TRUE,
@@ -31,8 +31,20 @@ CREATE TABLE IF NOT EXISTS users (
   updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE INDEX IF NOT EXISTS idx_users_email     ON users(email);
+-- Scoped account uniqueness:
+-- Non-Super Admin: unique per (email, role, organization)
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_role_client 
+  ON users (LOWER(email), role, client_id) 
+  WHERE client_id IS NOT NULL;
+
+-- Super Admin: unique per (email, role) with client_id IS NULL
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_role_super_admin 
+  ON users (LOWER(email), role) 
+  WHERE client_id IS NULL;
+
+CREATE INDEX IF NOT EXISTS idx_users_email     ON users(LOWER(email));
 CREATE INDEX IF NOT EXISTS idx_users_client_id ON users(client_id);
+CREATE INDEX IF NOT EXISTS idx_users_role      ON users(role);
 
 -- ---- websites ----------------------------------------------
 CREATE TABLE IF NOT EXISTS websites (
@@ -123,7 +135,7 @@ CREATE TABLE IF NOT EXISTS security_events (
   severity        VARCHAR(20)  NOT NULL DEFAULT 'LOW'
                     CHECK (severity IN ('LOW', 'MEDIUM', 'HIGH', 'CRITICAL')),
   status          VARCHAR(30)  NOT NULL DEFAULT 'NEW'
-                    CHECK (status IN ('NEW', 'INVESTIGATING', 'FLAGGED', 'RESOLVED')),
+                    CHECK (status IN ('NEW', 'INVESTIGATING', 'FLAGGED', 'ESCALATED', 'RESOLVED', 'FALSE_POSITIVE')),
   ip_address      VARCHAR(45),
   user_agent      TEXT,
   metadata        JSONB        NOT NULL DEFAULT '{}'::jsonb,
@@ -141,4 +153,5 @@ CREATE INDEX IF NOT EXISTS idx_sec_events_user_id    ON security_events(user_id)
 CREATE INDEX IF NOT EXISTS idx_sec_events_result     ON security_events(result);
 CREATE INDEX IF NOT EXISTS idx_sec_events_severity   ON security_events(severity);
 CREATE INDEX IF NOT EXISTS idx_sec_events_status     ON security_events(status);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_sec_events_client_event_id ON security_events(client_id, event_id);
 

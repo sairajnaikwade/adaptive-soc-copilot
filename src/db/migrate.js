@@ -24,6 +24,27 @@ async function migrate() {
     await client.query(`
       ALTER TABLE otp_verifications
         ADD COLUMN IF NOT EXISTS purpose VARCHAR(20) NOT NULL DEFAULT 'LOGIN';
+
+      -- Drop global unique constraint on users.email if it exists
+      ALTER TABLE users DROP CONSTRAINT IF EXISTS users_email_key;
+      DROP INDEX IF EXISTS users_email_key;
+
+      -- Normalize any existing email addresses
+      UPDATE users SET email = LOWER(TRIM(email)) WHERE email != LOWER(TRIM(email));
+
+      -- Create scoped unique indexes:
+      -- Non-Super Admin: unique per (email, role, organization)
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_role_client 
+        ON users (LOWER(email), role, client_id) 
+        WHERE client_id IS NOT NULL;
+
+      -- Super Admin: unique per (email, role) with client_id IS NULL
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_role_super_admin 
+        ON users (LOWER(email), role) 
+        WHERE client_id IS NULL;
+
+      CREATE INDEX IF NOT EXISTS idx_users_email_lower ON users (LOWER(email));
+      CREATE INDEX IF NOT EXISTS idx_users_role ON users (role);
       
       ALTER TABLE websites
         ADD COLUMN IF NOT EXISTS website_id VARCHAR(20),
@@ -127,7 +148,7 @@ async function migrate() {
         severity        VARCHAR(20)  NOT NULL DEFAULT 'LOW'
                           CHECK (severity IN ('LOW', 'MEDIUM', 'HIGH', 'CRITICAL')),
         status          VARCHAR(30)  NOT NULL DEFAULT 'NEW'
-                          CHECK (status IN ('NEW', 'INVESTIGATING', 'FLAGGED', 'RESOLVED')),
+                          CHECK (status IN ('NEW', 'INVESTIGATING', 'FLAGGED', 'ESCALATED', 'RESOLVED', 'FALSE_POSITIVE')),
         ip_address      VARCHAR(45),
         user_agent      TEXT,
         metadata        JSONB        NOT NULL DEFAULT '{}'::jsonb,
@@ -142,9 +163,11 @@ async function migrate() {
       CREATE INDEX IF NOT EXISTS idx_sec_events_event_type ON security_events(event_type);
       CREATE INDEX IF NOT EXISTS idx_sec_events_timestamp  ON security_events(timestamp DESC);
       CREATE INDEX IF NOT EXISTS idx_sec_events_user_id    ON security_events(user_id);
+      CREATE INDEX IF NOT EXISTS idx_sec_events_ip_address ON security_events(ip_address);
       CREATE INDEX IF NOT EXISTS idx_sec_events_result     ON security_events(result);
       CREATE INDEX IF NOT EXISTS idx_sec_events_severity   ON security_events(severity);
       CREATE INDEX IF NOT EXISTS idx_sec_events_status     ON security_events(status);
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_sec_events_client_event_id ON security_events(client_id, event_id);
     `);
 
     // Backfill any past telemetry events from audit_logs where website_id was recorded

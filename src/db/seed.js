@@ -89,18 +89,22 @@ async function seed() {
       // Hash now; plaintext reference is discarded after this block
       const passwordHash = await hashPassword(account.plainPassword);
 
-      // --- 2a. Does the target email already exist? ---
-      const byEmail = await query(
-        'SELECT id FROM users WHERE email = $1 LIMIT 1',
-        [account.email]
+      // --- 2a. Does the target account already exist (by email + role + client_id)? ---
+      const byScope = await query(
+        `SELECT id FROM users 
+         WHERE LOWER(email) = LOWER($1) 
+           AND role = $2 
+           AND (client_id = $3 OR (client_id IS NULL AND $3 IS NULL)) 
+         LIMIT 1`,
+        [account.email, account.role, account.clientId]
       );
 
-      if (byEmail.rows.length > 0) {
+      if (byScope.rows.length > 0) {
         await query(
-          'UPDATE users SET name=$1, password_hash=$2, client_id=$3, role=$4, updated_at=NOW() WHERE email=$5',
-          [account.name, passwordHash, account.clientId, account.role, account.email]
+          'UPDATE users SET name=$1, password_hash=$2, updated_at=NOW() WHERE id=$3',
+          [account.name, passwordHash, byScope.rows[0].id]
         );
-        console.log('[Seed] Updated existing user (by email):', account.role);
+        console.log('[Seed] Updated existing user (by scope):', account.role);
         continue;
       }
 
