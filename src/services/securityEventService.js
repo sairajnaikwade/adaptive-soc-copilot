@@ -18,6 +18,11 @@ let schemaEnsured = false;
  * Validate and sanitize an IP address (IPv4 or IPv6).
  * Handles forwarded comma-lists, IPv4-mapped IPv6, and returns clean IP or null.
  */
+
+
+let schemaInFlight = null;
+
+
 function sanitizeClientIp(rawIp) {
   if (!rawIp || typeof rawIp !== 'string') return null;
   let ip = rawIp.trim();
@@ -47,11 +52,21 @@ function sanitizeClientIp(rawIp) {
  * Ensure security_events table and indexes exist in PostgreSQL.
  * Safe and idempotent.
  */
-async function ensureSecurityEventsSchema() {
-  if (schemaEnsured) return;
+
+function ensureSecurityEventsSchema() {
+  if (schemaEnsured) return Promise.resolve();
+  if (schemaInFlight) return schemaInFlight;
+  schemaInFlight = createSecurityEventsSchema().finally(() => {
+    schemaInFlight = null;
+  });
+  return schemaInFlight;
+}
+
+async function createSecurityEventsSchema() {
   try {
+    // 1. Security events table & indexes
     await query(`
-      CREATE TABLE IF NOT EXISTS security_events (
+CREATE TABLE IF NOT EXISTS security_events (
         id              UUID         PRIMARY KEY DEFAULT gen_random_uuid(),
         event_id        VARCHAR(100) NOT NULL,
         website_id      VARCHAR(50)  NOT NULL,
@@ -96,11 +111,15 @@ async function ensureSecurityEventsSchema() {
       CREATE INDEX IF NOT EXISTS idx_sec_events_severity   ON security_events(severity);
       CREATE INDEX IF NOT EXISTS idx_sec_events_status     ON security_events(status);
       CREATE UNIQUE INDEX IF NOT EXISTS idx_sec_events_client_event_id ON security_events(client_id, event_id);
+    
+      CREATE INDEX IF NOT EXISTS idx_sec_events_client_time ON security_events(client_id, timestamp DESC);
+      CREATE INDEX IF NOT EXISTS idx_sec_events_client_status ON security_events(client_id, status);
+      CREATE INDEX IF NOT EXISTS idx_sec_events_client_severity ON security_events(client_id, severity);
     `);
 
-    // Analyst Flags — escalation workflow between ANALYST → ADMIN
+    // 2. Analyst flags table & review workflows
     await query(`
-      CREATE TABLE IF NOT EXISTS analyst_flags (
+CREATE TABLE IF NOT EXISTS analyst_flags (
         id                UUID         PRIMARY KEY DEFAULT gen_random_uuid(),
         client_id         UUID         NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
         event_id          UUID         NOT NULL REFERENCES security_events(id) ON DELETE CASCADE,
@@ -139,9 +158,9 @@ async function ensureSecurityEventsSchema() {
       CREATE INDEX IF NOT EXISTS idx_analyst_flags_created ON analyst_flags(created_at DESC);
     `);
 
-    // Investigation Notes — both ADMIN and ANALYST can contribute
+    // 3. Investigation notes table & timeline links
     await query(`
-      CREATE TABLE IF NOT EXISTS investigation_notes (
+CREATE TABLE IF NOT EXISTS investigation_notes (
         id              UUID         PRIMARY KEY DEFAULT gen_random_uuid(),
         client_id       UUID         NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
         event_id        UUID         NOT NULL REFERENCES security_events(id) ON DELETE CASCADE,
@@ -154,9 +173,9 @@ async function ensureSecurityEventsSchema() {
       CREATE INDEX IF NOT EXISTS idx_inv_notes_client ON investigation_notes(client_id);
     `);
 
-    // Blocked Entities — Unified & isolated IP and Account blocks for Client Admin
+    // 4. Blocked entities & Incidents tables for Active Response
     await query(`
-      CREATE TABLE IF NOT EXISTS blocked_entities (
+CREATE TABLE IF NOT EXISTS blocked_entities (
         id                UUID         PRIMARY KEY DEFAULT gen_random_uuid(),
         client_id         UUID         NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
         website_id        VARCHAR(50)  DEFAULT 'ALL',
@@ -239,19 +258,6 @@ async function ensureSecurityEventsSchema() {
   }
 }
 
-/**
- * Dispatch an HMAC-signed enforcement sync command to protected ERP / web applications.
- * Uses confirmed College ERP endpoints:
- * - POST /api/soc/enforce/ip-block
- * - POST /api/soc/enforce/ip-unblock
- * - POST /api/soc/enforce/account-block
- * - POST /api/soc/enforce/account-unblock
- * 
- * Cryptographic Contract:
- * - X-SOC-API-Key
- * - X-SOC-Timestamp (ISO-8601 string)
- * - X-SOC-Signature (HMAC-SHA256 over `${timestamp}.${JSON.stringify(body)}` using secret_key_hash)
- */
 async function dispatchErpEnforcementSync({
   clientId,
   websiteId = 'ALL',
@@ -474,6 +480,7 @@ async function dispatchErpEnforcementSync({
  * Sanitize incoming telemetry metadata to strictly prevent credential and secret leakage.
  * Recursively removes sensitive fields from nested objects and arrays.
  */
+
 function sanitizeMetadata(meta, depth = 0) {
   if (!meta || typeof meta !== 'object' || depth > 6) return meta;
   if (Array.isArray(meta)) {
@@ -560,80 +567,119 @@ async function classifyEventSeverity(clientId, eventType, result, userId, ipAddr
 /**
  * Persist an ingested security event with deduplication & multi-tenant isolation.
  */
-async function recordSecurityEvent({
-  website,
-  payload,
-  clientIp,
-}) {
-  await ensureSecurityEventsSchema();
 
-  const eventId = String(payload.event_id || payload.eventId || `evt_${crypto.randomBytes(8).toString('hex')}`).trim();
-  const rawEventType = (payload.event_type || payload.eventType || 'SECURITY_EVENT').toUpperCase();
-  const rawResult = (payload.result || (rawEventType.includes('FAIL') ? 'FAILURE' : 'SUCCESS')).toUpperCase();
+function normalizeIp(value) {
+  if (typeof value !== 'string') return null;
+  const ip = value.trim().replace(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/i, '$1');
+  return net.isIP(ip) ? ip : null;
+}
 
-  // Normalize eventType and result for consistent detection and reporting
-  let eventType = rawEventType;
-  let result = rawResult;
-  if (rawEventType.includes('LOGIN') && (rawEventType.includes('FAIL') || rawResult.includes('FAIL') || rawResult.includes('ERR'))) {
-    eventType = 'LOGIN_FAILURE';
-    result = 'FAILURE';
-  } else if (rawEventType.includes('LOGIN') && (rawEventType.includes('SUCC') || rawResult.includes('SUCC'))) {
-    eventType = 'LOGIN_SUCCESS';
-    result = 'SUCCESS';
-  } else if (rawResult.includes('FAIL') || rawResult.includes('ERR') || rawResult.includes('DENI')) {
-    result = 'FAILURE';
+// Max lengths mirror the security_events column definitions.
+const EVENT_FIELD_LIMITS = {
+  eventId: 100,
+  eventType: 100,
+  userId: 255,
+  role: 100,
+  resourceType: 100,
+  endpoint: 500,
+  method: 20,
+  result: 50,
+  userAgent: 1000,
+};
+
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
+ * Resolve field aliases and validate an ingestion payload.
+ * Returns { event } on success or { error } describing the first invalid field.
+ */
+function normalizeEventPayload(payload, clientIp) {
+  if (!isPlainObject(payload)) {
+    return { error: 'Event payload must be a JSON object.' };
   }
 
-  const rawUser = payload.user_id || payload.userId || payload.user || payload.username || payload.identifier || payload.account || null;
-  const userId = rawUser ? String(rawUser).trim() : null;
-  const role = payload.role || payload.userRole || null;
-  const resourceType = payload.resource_type || payload.resourceType || 'AUTHENTICATION';
-  const endpoint = payload.endpoint || payload.url || payload.path || '/api/auth/login';
-  const method = (payload.method || payload.httpMethod || 'POST').toUpperCase();
-  const userAgent = payload.user_agent || payload.userAgent || null;
+  const raw = {
+    eventId: payload.event_id ?? payload.eventId,
+    eventType: payload.event_type ?? payload.eventType,
+    userId: payload.user_id ?? payload.userId ?? payload.user ?? payload.username ?? payload.identifier,
+    role: payload.role ?? payload.userRole,
+    resourceType: payload.resource_type ?? payload.resourceType,
+    endpoint: payload.endpoint ?? payload.url ?? payload.path,
+    method: payload.method ?? payload.httpMethod,
+    result: payload.result,
+    userAgent: payload.user_agent ?? payload.userAgent,
+  };
 
-  // Idempotent deduplication check for retry payloads with identical event_id
-  if (eventId && !eventId.startsWith('evt_')) {
-    const existing = await query(
-      `SELECT id, event_id, website_id, client_id, event_type, timestamp,
-              user_id, role, resource_type, endpoint, method,
-              result, severity, status, ip_address, user_agent, metadata,
-              trust_score, threat_confidence, risk_score, created_at
-       FROM security_events
-       WHERE client_id = $1 AND event_id = $2
-       LIMIT 1`,
-      [website.client_id, eventId]
-    );
-
-    if (existing.rows.length > 0) {
-      return { ...existing.rows[0], is_duplicate: true };
+  for (const [field, limit] of Object.entries(EVENT_FIELD_LIMITS)) {
+    const value = raw[field];
+    if (value === undefined || value === null || value === '') {
+      raw[field] = null;
+      continue;
+    }
+    if (typeof value !== 'string' && typeof value !== 'number') {
+      return { error: `Field '${field}' must be a string.` };
+    }
+    raw[field] = String(value).trim();
+    if (raw[field].length > limit) {
+      return { error: `Field '${field}' exceeds the maximum length of ${limit} characters.` };
     }
   }
 
-  // Extract client IP address with priority to event payload from protected application.
-  // When ERP forwards telemetry, req.ip at the ingestion endpoint is the ERP proxy/tunnel IP,
-  // whereas payload.ip_address is the actual client/user IP address.
-  const rawIp = payload.ip_address || payload.ip || payload.client_ip || payload.source_ip || payload.clientIp || clientIp;
-  const ipAddress = sanitizeClientIp(rawIp);
+  const eventType = (raw.eventType || 'SECURITY_EVENT').toUpperCase();
+  const result = (raw.result || (eventType.includes('FAIL') ? 'FAILURE' : 'SUCCESS')).toUpperCase();
 
   // Extract raw timestamp if present
-  let eventTimestamp = new Date();
+  let timestamp = new Date();
   if (payload.timestamp) {
     const parsedNum = Number(payload.timestamp);
     const parsed = !isNaN(parsedNum) && parsedNum > 0
       ? new Date(parsedNum < 1e11 ? parsedNum * 1000 : parsedNum)
       : new Date(payload.timestamp);
     if (!isNaN(parsed.getTime())) {
-      eventTimestamp = parsed;
+      timestamp = parsed;
     }
   }
 
-  // Sanitize extra metadata (recursively strip passwords, tokens, secrets)
-  const metadata = sanitizeMetadata({
-    ...payload.metadata,
-    ...(payload.details || {}),
-    reason: payload.reason || payload.details?.reason || payload.metadata?.reason || (result === 'FAILURE' ? 'INVALID_CREDENTIALS' : undefined),
-  });
+  const details = isPlainObject(payload.details) ? payload.details : {};
+  const extra = isPlainObject(payload.metadata) ? payload.metadata : {};
+
+  return {
+    event: {
+      eventId: raw.eventId || `evt_${crypto.randomBytes(8).toString('hex')}`,
+      eventType,
+      userId: raw.userId,
+      role: raw.role,
+      resourceType: raw.resourceType || 'AUTHENTICATION',
+      endpoint: raw.endpoint || '/api/auth/login',
+      method: (raw.method || 'POST').toUpperCase(),
+      result,
+      userAgent: raw.userAgent,
+      // The authenticated sender reports the end-user IP in the payload; the TCP peer
+      // (clientIp) is the protected app's server or tunnel, so it is only a fallback.
+      ipAddress: normalizeIp(payload.ip_address || payload.ip) || normalizeIp(clientIp),
+      timestamp,
+      metadata: sanitizeMetadata({
+        ...extra,
+        ...details,
+        reason: payload.reason || details.reason || extra.reason || (result === 'FAILURE' ? 'INVALID_CREDENTIALS' : undefined),
+      }),
+    },
+  };
+}
+
+/**
+ * Persist a security event produced by normalizeEventPayload().
+ */
+
+async function recordSecurityEvent({ website, event }) {
+  await ensureSecurityEventsSchema();
+
+  const {
+    eventId, eventType, userId, role, resourceType, endpoint, method,
+    result, userAgent, ipAddress, timestamp: eventTimestamp, metadata,
+  } = event;
 
   const severity = await classifyEventSeverity(website.client_id, eventType, result, userId, ipAddress);
 
@@ -643,13 +689,7 @@ async function recordSecurityEvent({
       user_id, role, resource_type, endpoint, method,
       result, severity, status, ip_address, user_agent, metadata
     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'NEW', $13, $14, $15)
-    ON CONFLICT (client_id, event_id) DO UPDATE
-      SET timestamp = EXCLUDED.timestamp,
-          metadata = EXCLUDED.metadata
-    RETURNING id, event_id, website_id, client_id, event_type, timestamp,
-              user_id, role, resource_type, endpoint, method,
-              result, severity, status, ip_address, user_agent, metadata,
-              trust_score, threat_confidence, risk_score, created_at`,
+    RETURNING id, event_id, website_id, client_id, event_type, timestamp, result, severity, status`,
     [
       eventId,
       website.website_id,
@@ -677,6 +717,7 @@ module.exports = {
   sanitizeClientIp,
   sanitizeMetadata,
   classifyEventSeverity,
+  normalizeEventPayload,
   recordSecurityEvent,
   dispatchErpEnforcementSync,
 };

@@ -42,34 +42,9 @@ async function authenticateToken(req, res, next) {
     });
   }
 
+  let payload;
   try {
-    const payload = jwt.verify(token, process.env.JWT_SECRET);
-
-    // Verify the user still exists and is active (catches deactivated accounts)
-    const result = await query(
-      `SELECT id, client_id, name, email, role, is_active
-       FROM users WHERE id = $1 LIMIT 1`,
-      [payload.userId]
-    );
-
-    if (result.rows.length === 0 || !result.rows[0].is_active) {
-      return res.status(401).json({
-        success: false,
-        error: 'Account not found or has been disabled.',
-      });
-    }
-
-    const user = result.rows[0];
-    // Attach clean user object — never expose password_hash
-    req.user = {
-      id: user.id,
-      clientId: user.client_id,
-      name: user.name,
-      email: user.email,
-      role: user.role,
-    };
-
-    next();
+    payload = jwt.verify(token, process.env.JWT_SECRET);
   } catch (err) {
     if (err.name === 'TokenExpiredError') {
       return res.status(401).json({
@@ -82,6 +57,53 @@ async function authenticateToken(req, res, next) {
       error: 'Invalid authentication token.',
     });
   }
+
+  // Verify the user still exists and is active (catches deactivated accounts).
+  // A database failure is a server problem, not an invalid session, so it must not return 401.
+  let result;
+  try {
+    result = await query(
+      `SELECT u.id, u.client_id, u.name, u.email, u.role, u.is_active,
+              c.is_active AS client_is_active
+       FROM users u
+       LEFT JOIN clients c ON c.id = u.client_id
+       WHERE u.id = $1 LIMIT 1`,
+      [payload.userId]
+    );
+  } catch {
+    return res.status(503).json({
+      success: false,
+      error: 'Service temporarily unavailable. Please try again in a moment.',
+    });
+  }
+
+  if (result.rows.length === 0 || !result.rows[0].is_active) {
+    return res.status(401).json({
+      success: false,
+      error: 'Account not found or has been disabled.',
+    });
+  }
+
+  const user = result.rows[0];
+
+  // A deactivated client organization pauses access for all of its users
+  if (user.client_id && user.client_is_active === false) {
+    return res.status(403).json({
+      success: false,
+      error: 'Your organization has been deactivated. Please contact the platform administrator.',
+    });
+  }
+
+  // Attach clean user object — never expose password_hash
+  req.user = {
+    id: user.id,
+    clientId: user.client_id,
+    name: user.name,
+    email: user.email,
+    role: user.role,
+  };
+
+  next();
 }
 
 // ---------------------------------------------------------------------------

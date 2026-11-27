@@ -25,24 +25,31 @@ const tenantClients = new Map();
 let connectionCounter = 0;
 
 /**
- * Handle incoming SSE connection request: GET /api/security/stream?token=<JWT>
+ * Handle incoming SSE connection request: GET /api/security/stream (Requires Authorization: Bearer <JWT>)
  */
 async function handleSseConnection(req, res) {
-  // 1. Extract and verify JWT
+  // 1. Extract and verify JWT exclusively via Authorization: Bearer header.
+  // Query-string token authentication (?token=...) is strictly rejected to prevent
+  // access-token leakage into web proxy, CDN, and server access logs.
   const authHeader = req.headers['authorization'];
-  const queryToken = req.query.token;
-  let token = null;
+  const queryToken = req.query?.token;
 
+  if (queryToken && (!authHeader || !authHeader.startsWith('Bearer '))) {
+    return res.status(401).json({
+      success: false,
+      error: 'Query-string token authentication is disabled for security. Telemetry stream requires Authorization: Bearer <token> header.',
+    });
+  }
+
+  let token = null;
   if (authHeader && authHeader.startsWith('Bearer ')) {
-    token = authHeader.slice(7);
-  } else if (queryToken && typeof queryToken === 'string') {
-    token = queryToken.trim();
+    token = authHeader.slice(7).trim();
   }
 
   if (!token) {
     return res.status(401).json({
       success: false,
-      error: 'Authentication required for real-time security stream.',
+      error: 'Authentication required for real-time security stream. Please provide an Authorization: Bearer token.',
     });
   }
 
@@ -59,9 +66,11 @@ async function handleSseConnection(req, res) {
   // 2. Lookup user and verify tenant membership
   try {
     const userRes = await query(
-      `SELECT id, client_id, name, email, role, is_active
-       FROM users
-       WHERE id = $1 LIMIT 1`,
+      `SELECT u.id, u.client_id, u.name, u.email, u.role, u.is_active,
+              c.is_active AS client_is_active
+       FROM users u
+       LEFT JOIN clients c ON c.id = u.client_id
+       WHERE u.id = $1 LIMIT 1`,
       [payload.userId]
     );
 
@@ -86,6 +95,13 @@ async function handleSseConnection(req, res) {
       return res.status(403).json({
         success: false,
         error: 'Tenant context missing. Cannot establish stream.',
+      });
+    }
+
+    if (user.client_is_active === false) {
+      return res.status(403).json({
+        success: false,
+        error: 'Your organization has been deactivated. Please contact the platform administrator.',
       });
     }
 

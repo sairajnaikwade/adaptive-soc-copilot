@@ -195,6 +195,8 @@ async function generateWebsiteId(dbClient) {
   }
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 /**
  * Validate URL string
  */
@@ -207,10 +209,14 @@ function isValidUrl(string) {
   }
 }
 
+let clientsSchemaEnsured = false;
+
 /**
  * Automatically ensure that the PostgreSQL `clients` table has all necessary columns.
+ * Runs once per process: ALTER TABLE takes an exclusive lock, so it must not run on every request.
  */
 async function ensureClientsSchema(dbClient) {
+  if (clientsSchemaEnsured) return;
   const q = dbClient ? dbClient.query.bind(dbClient) : query;
   try {
     await q(`
@@ -227,6 +233,7 @@ async function ensureClientsSchema(dbClient) {
       const code = `CLI-${String(i + 1).padStart(3, '0')}`;
       await q(`UPDATE clients SET client_code = $1 WHERE id = $2`, [code, rowsWithoutCode.rows[i].id]);
     }
+    clientsSchemaEnsured = true;
   } catch (err) {
     console.warn('[SuperAdmin] Clients schema ensure notice:', err.message);
   }
@@ -513,6 +520,9 @@ router.post('/websites', async (req, res) => {
     console.warn('[SuperAdmin] Registration rejected: Missing client_id.');
     return res.status(400).json({ success: false, error: 'Client organization is required.' });
   }
+  if (!UUID_RE.test(String(client_id))) {
+    return res.status(400).json({ success: false, error: 'Invalid client organization identifier.' });
+  }
   if (!cleanName) {
     console.warn('[SuperAdmin] Registration rejected: Missing website name.');
     return res.status(400).json({ success: false, error: 'Website name is required.' });
@@ -666,8 +676,7 @@ router.post('/websites', async (req, res) => {
     console.error('[SuperAdmin] ❌ Website registration database operation failed:', err.message);
     res.status(500).json({
       success: false,
-      error: `Website registration failed: ${err.message}`,
-      message: err.message,
+      error: 'Website registration failed. Please try again.',
     });
   } finally {
     client.release();
@@ -1404,10 +1413,11 @@ router.post('/users', async (req, res) => {
   // Super Admin cannot belong to a client organization
   const requestedClientId = rawRole === 'SUPER_ADMIN' ? null : (targetClientId || null);
 
-  // Use provided password or generate secure initial temporary password
-  const userPassword = (password && password.trim().length >= 6)
-    ? password.trim()
-    : crypto.randomBytes(16).toString('hex') + '!Aa1';
+  // An initial password is required: there is no invitation flow to deliver a generated one
+  const userPassword = typeof password === 'string' ? password.trim() : '';
+  if (userPassword.length < 8) {
+    return res.status(400).json({ success: false, error: 'Password must be at least 8 characters.' });
+  }
 
   // Ensure schema uniqueness constraints are active (drops legacy global users_email_key if present)
   await ensureUsersSchema();
@@ -1711,17 +1721,46 @@ router.get('/audit-logs', async (req, res) => {
   const limit = Math.min(100, Math.max(1, parseInt(req.query.limit || '50', 10)));
   const offset = (page - 1) * limit;
 
+  // Whitelisted sort columns — never interpolate user input into ORDER BY
+  const sortColumns = {
+    created_at: 'a.created_at',
+    event_type: 'a.event_type',
+    user_name: 'u.name',
+    user_role: 'u.role',
+    ip_address: 'a.ip_address',
+    // Same field priority the Audit Logs page uses to summarise metadata
+    details: `COALESCE(a.metadata->>'website_id', a.metadata->>'name', a.metadata->>'email')`,
+  };
+  const sortOrder = String(req.query.order || '').toUpperCase() === 'ASC' ? 'ASC' : 'DESC';
+  // Default (created_at) order stays index-compatible with idx_audit_created_at
+  const sortExpr = sortColumns[req.query.sort_by];
+  const orderBy = !sortExpr || req.query.sort_by === 'created_at'
+    ? `a.created_at ${sortOrder}, a.id ${sortOrder}`
+    : `${sortExpr} ${sortOrder} NULLS LAST, a.created_at DESC, a.id DESC`;
+
+  // Optional search across action, actor and IP (applied before paging, so results span all pages)
+  const search = String(req.query.search || '').trim();
+  const where = search
+    ? `WHERE (a.event_type ILIKE $1 OR u.email ILIKE $1 OR u.name ILIKE $1 OR a.ip_address ILIKE $1)`
+    : '';
+  const filterParams = search ? [`%${search}%`] : [];
+  const p = filterParams.length;
+
   try {
     const [countRes, logsRes] = await Promise.all([
-      query('SELECT COUNT(*) FROM audit_logs'),
+      query(
+        `SELECT COUNT(*) FROM audit_logs a ${search ? 'LEFT JOIN users u ON a.user_id = u.id' : ''} ${where}`,
+        filterParams
+      ),
       query(
         `SELECT a.id, a.user_id, a.event_type, a.ip_address, a.metadata, a.created_at,
                 u.name AS user_name, u.email AS user_email, u.role AS user_role
          FROM audit_logs a
          LEFT JOIN users u ON a.user_id = u.id
-         ORDER BY a.created_at DESC
-         LIMIT $1 OFFSET $2`,
-        [limit, offset]
+         ${where}
+         ORDER BY ${orderBy}
+         LIMIT $${p + 1} OFFSET $${p + 2}`,
+        [...filterParams, limit, offset]
       ),
     ]);
 

@@ -13,6 +13,16 @@
 const path = require('path');
 require('dotenv').config({ path: path.join(__dirname, '../.env') });
 
+// Fail closed before any middleware is built or the server listens: a predictable OTP
+// must never be served outside local development.
+const { assertDemoModeSafe, isDemoOtpEnabled } = require('./services/otpService');
+try {
+  assertDemoModeSafe();
+} catch (err) {
+  console.error(`[Server] ${err.message}`);
+  process.exit(1);
+}
+
 const express = require('express');
 const cors = require('cors');
 const helmet = require('helmet');
@@ -73,13 +83,14 @@ app.use(express.urlencoded({ extended: true, limit: '10kb' }));
 // Rate limiting middleware
 // ---------------------------------------------------------------------------
 const { healthLimiter, globalLimiter } = require('./middleware/rateLimiter');
+app.use(globalLimiter);
 
 // ---------------------------------------------------------------------------
 // Health check — isolated from dashboard/client rate limiting
 // ---------------------------------------------------------------------------
 const { getRealtimeHealth } = require('./services/realtimeService');
 
-app.get('/api/health', healthLimiter, async (req, res) => {
+app.get('/api/health', async (req, res) => {
   try {
     await pool.query('SELECT 1');
     const realtimeStats = getRealtimeHealth();
@@ -100,9 +111,6 @@ app.get('/api/health', healthLimiter, async (req, res) => {
 });
 
 // ---------------------------------------------------------------------------
-// Global rate limiter fallback
-// ---------------------------------------------------------------------------
-app.use(globalLimiter);
 
 // ---------------------------------------------------------------------------
 // Routes
@@ -140,6 +148,9 @@ app.use((err, req, res, _next) => {
 // Start
 // ---------------------------------------------------------------------------
 app.listen(PORT, () => {
+  if (isDemoOtpEnabled()) {
+    console.warn('\n  ⚠  DEMO_MODE is ON — every OTP is the fixed demo code. Do not use with real users.');
+  }
   console.log('\n══════════════════════════════════════════════');
   console.log('  SOC CoPilot Authentication Server');
   console.log(`  Port    : ${PORT}`);

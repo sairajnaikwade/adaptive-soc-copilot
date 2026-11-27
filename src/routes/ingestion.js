@@ -13,9 +13,10 @@
  */
 const express = require('express');
 const crypto = require('crypto');
+const rateLimit = require('express-rate-limit');
 const { query } = require('../db/pool');
 const { logEvent } = require('../services/auditService');
-const { recordSecurityEvent } = require('../services/securityEventService');
+const { normalizeEventPayload, recordSecurityEvent } = require('../services/securityEventService');
 const { processSecurityTelemetry } = require('../services/threatEngine');
 const { ingestionLimiter } = require('../middleware/rateLimiter');
 
@@ -41,9 +42,11 @@ router.post('/events', async (req, res) => {
     // 2. Lookup website by hashed API Key (including client_id for multi-tenant binding)
     const apiKeyHash = crypto.createHash('sha256').update(apiKey).digest('hex');
     const webRes = await query(
-      `SELECT id, website_id, name, website_name, website_url, client_id, status, integration_status, secret_key_hash
-       FROM websites
-       WHERE api_key_hash = $1
+      `SELECT w.id, w.website_id, w.name, w.website_name, w.website_url, w.client_id,
+              w.status, w.integration_status, w.secret_key_hash, c.is_active AS client_is_active
+       FROM websites w
+       JOIN clients c ON c.id = w.client_id
+       WHERE w.api_key_hash = $1
        LIMIT 1`,
       [apiKeyHash]
     );
@@ -63,6 +66,13 @@ router.post('/events', async (req, res) => {
       return res.status(403).json({
         success: false,
         error: `Website ${website.website_id} is currently disabled. Ingestion rejected.`,
+      });
+    }
+
+    if (website.client_is_active === false) {
+      return res.status(403).json({
+        success: false,
+        error: `The organization that owns website ${website.website_id} is deactivated. Ingestion rejected.`,
       });
     }
 
@@ -120,7 +130,30 @@ router.post('/events', async (req, res) => {
       }
     }
 
-    // 7. Update website last_event_at and mark integration status as CONNECTED
+    // 7. Validate and normalize the payload before anything is persisted
+    const { event, error: payloadError } = normalizeEventPayload(req.body, req.ip);
+    if (payloadError) {
+      return res.status(400).json({ success: false, error: payloadError });
+    }
+
+    // Idempotency: a retried event with the same sender-supplied event_id is acknowledged, not re-stored
+    const duplicate = await query(
+      `SELECT event_id FROM security_events
+       WHERE client_id = $1 AND website_id = $2 AND event_id = $3
+       LIMIT 1`,
+      [website.client_id, website.website_id, event.eventId]
+    );
+    if (duplicate.rows.length > 0) {
+      return res.status(200).json({
+        success: true,
+        duplicate: true,
+        message: 'Event already ingested.',
+        event_id: event.eventId,
+        website_id: website.website_id,
+      });
+    }
+
+    // 8. Update website last_event_at and mark integration status as CONNECTED
     await query(
       `UPDATE websites
        SET last_event_at = NOW(),
@@ -130,18 +163,13 @@ router.post('/events', async (req, res) => {
       [website.id]
     );
 
-    // 8. Persist sanitized security telemetry event strictly bound to website & client_id
-    const recorded = await recordSecurityEvent({
-      website,
-      payload: req.body,
-      clientIp: req.ip,
-    });
-
-    const eventId = recorded ? recorded.event_id : (req.body.event_id || `evt_${crypto.randomBytes(8).toString('hex')}`);
-    const resolvedIp = recorded?.ip_address || req.body.ip_address || req.body.ip || null;
+    // 9. Persist sanitized security telemetry event strictly bound to website & client_id
+    const recorded = await recordSecurityEvent({ website, event });
+    const eventId = recorded ? recorded.event_id : event.eventId;
+    const resolvedIp = event.ipAddress || req.ip;
 
     if (recorded?.is_duplicate) {
-      console.log(`[SOC Ingestion] ℹ️ Duplicate event_id detected (${eventId}) for ${website.website_id}. Acknowledging idempotently.`);
+      console.log(`[SOC Ingestion] Duplicate event_id detected (${eventId}) for ${website.website_id}. Acknowledging idempotently.`);
       return res.status(200).json({
         success: true,
         message: 'Event already ingested (idempotent duplicate).',
@@ -152,18 +180,17 @@ router.post('/events', async (req, res) => {
       });
     }
 
-    console.log(`[SOC Ingestion] 📥 ${req.body.event_type || 'SECURITY_EVENT'} received for ${website.website_id} (${website.name || website.website_name}) | User: ${req.body.user_id || req.body.userId || 'anonymous'} | IP: ${resolvedIp || 'Not captured'} | Result: ${req.body.result || 'FAILURE'}`);
-    console.log(`[SOC Ingestion] 💾 Event persisted (ID: ${eventId}) | Triggering 24/7 Threat Engine & SSE broadcast to tenant ${website.client_id}...`);
+    console.log(`[SOC Ingestion] Event persisted (ID: ${eventId}) | Triggering 24/7 Threat Engine & SSE broadcast to tenant ${website.client_id}...`);
 
     // Attach website details for downstream threat engine & real-time broadcast
     const eventForBroadcast = {
-      ...(recorded || { id: eventId, event_id: eventId, ...req.body }),
+      ...recorded,
       ip_address: resolvedIp,
       website_name: website.name || website.website_name,
       website_url: website.website_url,
     };
 
-    // 9. Asynchronously execute 24/7 Security Intelligence, Trust Scoring, Threat Confidence & Real-time Broadcasting
+    // Asynchronously execute 24/7 Security Intelligence, Trust Scoring, Threat Confidence & Real-time Broadcasting
     processSecurityTelemetry({
       website,
       recordedEvent: eventForBroadcast,
@@ -172,13 +199,14 @@ router.post('/events', async (req, res) => {
       console.warn('[Ingestion] Asynchronous threat intelligence processing warning:', err.message);
     });
 
-    // 10. Record in system audit log with verified client source IP
-    await logEvent(null, req.body.event_type || 'SECURITY_EVENT', resolvedIp || req.ip, {
+    // 10. Record in system audit log - normalized fields only, never the raw payload
+    await logEvent(null, recorded.event_type.slice(0, 50), resolvedIp, {
       website_id: website.website_id,
       website_name: website.name || website.website_name,
-      event_id: eventId,
-      source_ip: resolvedIp,
-      ...req.body,
+      result: recorded.result,
+      severity: recorded.severity,
+      user_id: event.userId,
+      ip_address: event.ipAddress,
     });
 
     res.status(200).json({

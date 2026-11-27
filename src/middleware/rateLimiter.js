@@ -15,6 +15,7 @@
  */
 const rateLimit = require('express-rate-limit');
 const crypto = require('crypto');
+const { isDemoOtpEnabled } = require('../services/otpService');
 
 /**
  * Standardized JSON 429 response handler
@@ -42,9 +43,12 @@ const healthLimiter = rateLimit({
 // ---------------------------------------------------------------------------
 const globalLimiter = rateLimit({
   windowMs: parseInt(process.env.RATE_LIMIT_WINDOW_MS || '900000', 10), // 15 min default
-  max: parseInt(process.env.RATE_LIMIT_MAX_GLOBAL || '1000', 10),
+  // Raised only in the single allowed demo configuration (DEMO_MODE=true, NODE_ENV=development).
+  max: isDemoOtpEnabled() ? 2000 : parseInt(process.env.RATE_LIMIT_MAX_GLOBAL || '200', 10),
   standardHeaders: true,
   legacyHeaders: false,
+  // Telemetry arrives in bursts from a single sender IP; ingestion has its own limiter
+  skip: (req) => req.path.startsWith('/api/ingestion/'),
   handler: createLimiterHandler('Too many requests. Please try again later.'),
 });
 

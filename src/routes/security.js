@@ -8,7 +8,7 @@
  */
 const express = require('express');
 const net = require('net');
-const { query } = require('../db/pool');
+const { query, pool } = require('../db/pool');
 const { authenticateToken, requireRole } = require('../middleware/auth');
 const { securityLimiter } = require('../middleware/rateLimiter');
 const {
@@ -121,11 +121,19 @@ router.get('/websites', async (req, res) => {
       SELECT w.id, w.website_id, w.name, w.website_name, w.website_url,
              w.website_type, w.environment, w.status, w.integration_status,
              w.last_event_at,
-             COUNT(se.id) AS event_count
+             counts.event_count, counts.active_threats
       FROM websites w
-      LEFT JOIN security_events se ON (se.website_id = w.website_id AND se.client_id = w.client_id)
+      -- One pass per website over idx_sec_events_client_site_event. active_threats uses the
+      -- active_alerts KPI definition (unresolved MEDIUM+). Replaces a JOIN + GROUP BY over every
+      -- tenant event: 86ms -> 63ms at 60k events per tenant, while also returning active_threats.
+      LEFT JOIN LATERAL (
+        SELECT COUNT(*) AS event_count,
+               COUNT(*) FILTER (WHERE se.severity IN ('MEDIUM', 'HIGH', 'CRITICAL')
+                                  AND se.status <> 'RESOLVED') AS active_threats
+        FROM security_events se
+        WHERE se.client_id = w.client_id AND se.website_id = w.website_id
+      ) counts ON true
       WHERE w.client_id = $1
-      GROUP BY w.id
       ORDER BY w.website_id ASC
     `, [clientId]);
 
@@ -199,6 +207,11 @@ router.get('/events', async (req, res) => {
       pIdx++;
     }
 
+    // Alert queue: unresolved MEDIUM+ events (same as the active_alerts KPI in /stats) plus flagged events
+    if (req.query.queue === 'alerts') {
+      conditions.push(`((se.severity IN ('MEDIUM', 'HIGH', 'CRITICAL') AND se.status <> 'RESOLVED') OR se.status = 'FLAGGED')`);
+    }
+
     // Time range filtering
     if (time_range) {
       if (time_range === '15m') {
@@ -239,16 +252,28 @@ router.get('/events', async (req, res) => {
 
     const whereClause = conditions.join(' AND ');
 
-    // Allowed sort columns
+    // Allowed sort columns (whitelist — never interpolate user input into ORDER BY).
+    // Severity and status sort by rank, not alphabetically (CRITICAL > HIGH > MEDIUM > LOW).
     const sortColumns = {
       timestamp: 'se.timestamp',
-      severity: 'se.severity',
+      severity: `CASE se.severity WHEN 'CRITICAL' THEN 4 WHEN 'HIGH' THEN 3 WHEN 'MEDIUM' THEN 2 ELSE 1 END`,
       event_type: 'se.event_type',
       result: 'se.result',
-      status: 'se.status',
+      status: `CASE se.status WHEN 'NEW' THEN 1 WHEN 'INVESTIGATING' THEN 2 WHEN 'FLAGGED' THEN 3 ELSE 4 END`,
+      website: 'COALESCE(w.name, se.website_id)',
+      user_id: 'se.user_id',
+      ip_address: 'se.ip_address',
+      endpoint: 'se.endpoint',
+      method: 'se.method',
     };
-    const sortCol = sortColumns[sort_by] || 'se.timestamp';
     const sortOrder = (order || '').toUpperCase() === 'ASC' ? 'ASC' : 'DESC';
+    // Tie-breakers keep page boundaries stable when many rows share the sort value.
+    // The default (timestamp) order must stay index-compatible with idx_sec_events_client_ts:
+    // adding NULLS LAST or a mixed-direction tie-breaker forces a full sort (0.1ms -> ~97ms at 60k events).
+    const sortExpr = sortColumns[sort_by];
+    const orderBy = !sortExpr || sort_by === 'timestamp'
+      ? `se.timestamp ${sortOrder}, se.id ${sortOrder}`
+      : `${sortExpr} ${sortOrder} NULLS LAST, se.timestamp DESC, se.id DESC`;
 
     // Count query
     const countRes = await query(`
@@ -271,7 +296,7 @@ router.get('/events', async (req, res) => {
       LEFT JOIN websites w ON (w.website_id = se.website_id AND w.client_id = se.client_id)
       LEFT JOIN users u ON u.id = se.flagged_by
       WHERE ${whereClause}
-      ORDER BY ${sortCol} ${sortOrder}
+      ORDER BY ${orderBy}
       LIMIT $${pIdx} OFFSET $${pIdx + 1}
     `;
 
@@ -1266,6 +1291,15 @@ router.post('/flags', async (req, res) => {
     ? severity.toUpperCase()
     : 'HIGH';
 
+  const validSeverities = ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'];
+  const sevVal = String(severity || 'HIGH').toUpperCase();
+  if (!validSeverities.includes(sevVal)) {
+    return res.status(400).json({
+      success: false,
+      error: `Invalid severity. Must be one of: ${validSeverities.join(', ')}`,
+    });
+  }
+
   try {
     // Verify the event belongs to this tenant
     const eventCheck = await query(
@@ -1282,90 +1316,106 @@ router.post('/flags', async (req, res) => {
       });
     }
 
-    const linkedEvent = eventCheck.rows[0];
-    const eventUuid = linkedEvent.id;
+    const dbClient = await pool.connect();
+    try {
+      await dbClient.query('BEGIN');
+      // Serialize incident numbering per tenant so concurrent flags never share a reference
+      await dbClient.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`analyst_flags:${clientId}`]);
 
-    // Prevent duplicate active flags for the same incident/event
-    const existingFlag = await query(
-      `SELECT id, incident_ref, status, created_at
-       FROM analyst_flags
-       WHERE client_id = $1 AND event_id = $2 AND status IN ('SUBMITTED', 'PENDING', 'UNDER_REVIEW')
-       ORDER BY created_at DESC LIMIT 1`,
-      [clientId, eventUuid]
-    );
+      const linkedEvent = eventCheck.rows[0];
+      const eventUuid = linkedEvent.id;
 
-    if (existingFlag.rows.length > 0) {
-      return res.status(409).json({
-        success: false,
-        error: `An active analyst flag (${existingFlag.rows[0].incident_ref}) is already open for this security incident.`,
-        flag: existingFlag.rows[0],
+      // Prevent duplicate active flags for the same incident/event
+      const existingFlag = await dbClient.query(
+        `SELECT id, incident_ref, status, created_at
+         FROM analyst_flags
+         WHERE client_id = $1 AND event_id = $2 AND status IN ('SUBMITTED', 'PENDING', 'UNDER_REVIEW')
+         ORDER BY created_at DESC LIMIT 1`,
+        [clientId, eventUuid]
+      );
+
+      if (existingFlag.rows.length > 0) {
+        await dbClient.query('ROLLBACK');
+        return res.status(409).json({
+          success: false,
+          error: `An active analyst flag (${existingFlag.rows[0].incident_ref}) is already open for this security incident.`,
+          flag: existingFlag.rows[0],
+        });
+      }
+
+      const maxRes = await dbClient.query(
+        `SELECT COALESCE(MAX(CAST(SUBSTRING(incident_ref FROM 5) AS INTEGER)), 0) AS max_ref
+         FROM analyst_flags
+         WHERE client_id = $1 AND incident_ref ~ '^INC-[0-9]+$'`,
+        [clientId]
+      );
+      const incRef = `INC-${String(maxRes.rows[0].max_ref + 1).padStart(5, '0')}`;
+
+      const insertRes = await dbClient.query(
+        `INSERT INTO analyst_flags (
+          client_id, event_id, incident_ref, raised_by, severity,
+          reason, recommendation, evidence, status
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'SUBMITTED')
+        RETURNING id, incident_ref, status, severity, reason, recommendation, evidence, created_at`,
+        [clientId, eventUuid, incRef, userId, safeSev, reason.trim(), safeRec, evidence ? evidence.trim() : null]
+      );
+
+      const flagRecord = insertRes.rows[0];
+
+      // Also update the security event status to FLAGGED
+      await dbClient.query(
+        `UPDATE security_events
+         SET status = 'FLAGGED', flagged_by = $1, flagged_at = NOW(), flag_reason = $2
+         WHERE id = $3 AND client_id = $4`,
+        [userId, reason.trim(), eventUuid, clientId]
+      );
+
+      await dbClient.query('COMMIT');
+
+      // Fetch full joined flag for broadcast & response
+      const fullFlagRes = await query(`
+        SELECT af.id, af.incident_ref, af.severity, af.reason, af.recommendation,
+               af.evidence, af.status, af.admin_notes, af.action_taken, af.action_result,
+               af.created_at, af.updated_at, af.reviewed_at, af.event_id,
+               se.event_type, se.event_id AS se_event_id, se.user_id AS target_user,
+               se.website_id, se.ip_address, se.result AS event_result, se.endpoint,
+               w.name AS website_name, w.website_url,
+               raiser.name AS raised_by_name, raiser.email AS raised_by_email
+        FROM analyst_flags af
+        LEFT JOIN security_events se ON se.id = af.event_id
+        LEFT JOIN websites w ON (w.website_id = se.website_id AND w.client_id = af.client_id)
+        LEFT JOIN users raiser ON raiser.id = af.raised_by
+        WHERE af.id = $1 AND af.client_id = $2
+      `, [flagRecord.id, clientId]);
+
+      const broadcastPayload = fullFlagRes.rows[0] || flagRecord;
+
+      // Real-time broadcast to all tenant users
+      broadcastAnalystFlag(clientId, broadcastPayload);
+
+      // Audit log
+      await logEvent(userId, 'ANALYST_FLAG_SUBMITTED', req.ip, {
+        flag_id: flagRecord.id,
+        incident_ref: incRef,
+        event_id: linkedEvent.event_id,
+        severity: safeSev,
+        recommendation: safeRec,
+        client_id: clientId,
       });
+
+      console.log(`[Security API] Flag Submitted: ${incRef} for ${linkedEvent.event_id} by ${req.user.name || req.user.email}`);
+
+      res.status(201).json({
+        success: true,
+        message: 'Analyst flag submitted successfully. Awaiting Admin review.',
+        flag: broadcastPayload,
+      });
+    } catch (err) {
+      await dbClient.query('ROLLBACK').catch(() => {});
+      throw err;
+    } finally {
+      dbClient.release();
     }
-
-    // Generate sequential incident reference
-    const countRes = await query(
-      `SELECT COUNT(*) AS cnt FROM analyst_flags WHERE client_id = $1`,
-      [clientId]
-    );
-    const incRef = `INC-${String(parseInt(countRes.rows[0].cnt || '0', 10) + 1).padStart(5, '0')}`;
-
-    const insertRes = await query(
-      `INSERT INTO analyst_flags (
-        client_id, event_id, incident_ref, raised_by, severity,
-        reason, recommendation, evidence, status
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'SUBMITTED')
-      RETURNING id, incident_ref, status, severity, reason, recommendation, evidence, created_at`,
-      [clientId, eventUuid, incRef, userId, safeSev, reason.trim(), safeRec, evidence ? evidence.trim() : null]
-    );
-
-    const flagRecord = insertRes.rows[0];
-
-    // Also update the security event status to FLAGGED
-    await query(
-      `UPDATE security_events
-       SET status = 'FLAGGED', flagged_by = $1, flagged_at = NOW(), flag_reason = $2
-       WHERE id = $3 AND client_id = $4`,
-      [userId, reason.trim(), eventUuid, clientId]
-    );
-
-    // Fetch full joined flag for broadcast & response
-    const fullFlagRes = await query(`
-      SELECT af.id, af.incident_ref, af.severity, af.reason, af.recommendation,
-             af.evidence, af.status, af.admin_notes, af.action_taken, af.action_result,
-             af.created_at, af.updated_at, af.reviewed_at, af.event_id,
-             se.event_type, se.event_id AS se_event_id, se.user_id AS target_user,
-             se.website_id, se.ip_address, se.result AS event_result, se.endpoint,
-             w.name AS website_name, w.website_url,
-             raiser.name AS raised_by_name, raiser.email AS raised_by_email
-      FROM analyst_flags af
-      LEFT JOIN security_events se ON se.id = af.event_id
-      LEFT JOIN websites w ON (w.website_id = se.website_id AND w.client_id = af.client_id)
-      LEFT JOIN users raiser ON raiser.id = af.raised_by
-      WHERE af.id = $1 AND af.client_id = $2
-    `, [flagRecord.id, clientId]);
-
-    const broadcastPayload = fullFlagRes.rows[0] || flagRecord;
-
-    // Real-time broadcast to all tenant users
-    broadcastAnalystFlag(clientId, broadcastPayload);
-
-    // Audit log
-    await logEvent(userId, 'ANALYST_FLAG_SUBMITTED', req.ip, {
-      flag_id: flagRecord.id,
-      incident_ref: incRef,
-      event_id: linkedEvent.event_id,
-      severity: safeSev,
-      recommendation: safeRec,
-      client_id: clientId,
-    });
-
-    console.log(`[Security API] 🚩 Flag Submitted: ${incRef} for ${linkedEvent.event_id} by ${req.user.name || req.user.email}`);
-
-    res.status(201).json({
-      success: true,
-      message: 'Analyst flag submitted successfully. Awaiting Admin review.',
-      flag: broadcastPayload,
-    });
   } catch (err) {
     console.error('[Security API] Flag submission error:', err.message);
     res.status(500).json({ success: false, error: 'Failed to submit analyst flag.' });
@@ -2448,25 +2498,27 @@ router.get('/blocks/active', async (req, res) => {
 // ---------------------------------------------------------------------------
 router.get('/ip-blocks', async (req, res) => {
   req.query.target_type = 'IP';
-  req.url = `/blocks?target_type=IP&status=ACTIVE`;
+  req.url = '/blocks?target_type=IP&status=ACTIVE';
   return router.handle(req, res);
 });
 
 router.post('/ip-blocks', async (req, res) => {
   req.body.target_type = 'IP';
   if (req.body.ip_address) req.body.target_value = req.body.ip_address;
+  req.url = '/blocks';
   return router.handle(req, res);
 });
 
 router.delete('/ip-blocks/:id', async (req, res) => {
   req.body.unblock_reason = req.body.unblock_reason || 'Administrative unblock via IP manager';
-  req.params.id = req.params.id;
+  req.url = `/blocks/${req.params.id}/unblock`;
+  req.method = 'POST';
   return router.handle(req, res);
 });
 
 router.get('/ip-blocks/check', async (req, res) => {
+  req.url = '/blocks/check';
   return router.handle(req, res);
 });
 
 module.exports = router;
-

@@ -101,6 +101,7 @@ async function createAndStoreRefreshToken(userId, res, rememberMe = true) {
 const OTP_EXPIRES_MINUTES        = parseInt(process.env.OTP_EXPIRES_MINUTES        || '5');
 const OTP_MAX_ATTEMPTS           = parseInt(process.env.OTP_MAX_ATTEMPTS           || '5');
 const OTP_RESEND_COOLDOWN_SECONDS = parseInt(process.env.OTP_RESEND_COOLDOWN_SECONDS || '60');
+const CLIENT_INACTIVE_MSG = 'Your organization has been deactivated. Please contact the platform administrator.';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -111,7 +112,7 @@ function getClientIp(req) {
 
 function signAccessToken(user) {
   const envExp = (process.env.JWT_ACCESS_EXPIRES || '').trim();
-  const expiresIn = (!envExp || envExp === '0m' || envExp === '0s' || envExp === '0') ? '8h' : envExp;
+  const expiresIn = (!envExp || envExp === '0m' || envExp === '0s' || envExp === '0') ? '15m' : envExp;
   return jwt.sign(
     {
       userId:   user.id,
@@ -137,7 +138,7 @@ async function issueOtp(userId, purpose) {
     [userId, purpose]
   );
 
-  const otp       = generateOtp();
+  const otp       = generateOtp(purpose);
   const otpHash   = await hashOtp(otp);
   const expiresAt = new Date(Date.now() + OTP_EXPIRES_MINUTES * 60 * 1000);
 
@@ -275,6 +276,12 @@ router.post('/login', loginLimiter, async (req, res) => {
       }
     }
 
+    // Checked after the password so organization state is not revealed to unauthenticated callers
+    if (selectedUser.client_id && selectedUser.client_is_active === false) {
+      await logEvent(selectedUser.id, 'login_attempt', ip, { reason: 'client_inactive' });
+      return res.status(403).json({ success: false, error: CLIENT_INACTIVE_MSG });
+    }
+
     // 6. Issue a LOGIN OTP for the securely verified and selected account
     const otp = await issueOtp(selectedUser.id, 'LOGIN');
     await sendOtpEmail({
@@ -377,6 +384,10 @@ router.post('/verify-otp', otpLimiter, async (req, res) => {
 
     if (!user.is_active || (user.client_id && user.client_is_active === false)) {
       return res.status(403).json({ success: false, error: 'Your account has been disabled.' });
+    }
+
+    if (user.client_id && user.client_is_active === false) {
+      return res.status(403).json({ success: false, error: CLIENT_INACTIVE_MSG });
     }
 
     // Find latest unverified, unexpired LOGIN OTP for this specific user
@@ -787,6 +798,9 @@ router.post('/forgot-password', loginLimiter, async (req, res) => {
 // POST /api/auth/verify-reset-otp
 // Body: { email, otp, accountId? }
 // Verifies a PASSWORD_RESET OTP.
+// Does NOT issue a JWT - just confirms the OTP is correct so the frontend
+// can advance to the new-password form. The OTP stays active (verified=FALSE)
+// until /reset-password consumes it.
 // ---------------------------------------------------------------------------
 router.post('/verify-reset-otp', otpLimiter, async (req, res) => {
   const ip = getClientIp(req);
