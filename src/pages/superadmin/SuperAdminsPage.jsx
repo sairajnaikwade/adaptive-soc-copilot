@@ -24,6 +24,10 @@ import {
   Key,
 } from 'lucide-react';
 import SuperAdminLayout from '../../components/superadmin/SuperAdminLayout';
+import SortableTh from '../../components/common/SortableTh';
+import { useSortableData } from '../../hooks/useSortableData';
+
+const TABLE_SORT_ACCESSORS = {};
 import {
   fetchUsers,
   createUser,
@@ -87,7 +91,7 @@ export default function SuperAdminsPage() {
         name: newName.trim(),
         email: newEmail.trim(),
         role: 'SUPER_ADMIN',
-        password: newPassword || 'SuperAdmin@Dev2026!',
+        password: newPassword,
         client_id: null,
       };
 
@@ -168,6 +172,8 @@ export default function SuperAdminsPage() {
     return !q || u.name?.toLowerCase().includes(q) || u.email?.toLowerCase().includes(q);
   });
 
+  const { sorted: sortedRows, sort: tableSort, toggleSort: toggleTableSort } = useSortableData(filteredAdmins, TABLE_SORT_ACCESSORS);
+
   return (
     <SuperAdminLayout pageTitle="Super Administrators">
       {/* ── Header ── */}
@@ -233,12 +239,12 @@ export default function SuperAdminsPage() {
           <table className="sa-table" style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.82rem' }}>
             <thead>
               <tr style={{ background: 'rgba(2, 8, 7, 0.8)', borderBottom: '1px solid var(--sa-border-sub)' }}>
-                <th style={{ padding: '12px 16px', textAlign: 'left', color: 'var(--sa-text-muted)', fontWeight: 700, fontSize: '0.72rem', textTransform: 'uppercase' }}>Administrator</th>
-                <th style={{ padding: '12px 16px', textAlign: 'left', color: 'var(--sa-text-muted)', fontWeight: 700, fontSize: '0.72rem', textTransform: 'uppercase' }}>Email</th>
-                <th style={{ padding: '12px 16px', textAlign: 'left', color: 'var(--sa-text-muted)', fontWeight: 700, fontSize: '0.72rem', textTransform: 'uppercase' }}>Role Scope</th>
-                <th style={{ padding: '12px 16px', textAlign: 'left', color: 'var(--sa-text-muted)', fontWeight: 700, fontSize: '0.72rem', textTransform: 'uppercase' }}>Status</th>
-                <th style={{ padding: '12px 16px', textAlign: 'left', color: 'var(--sa-text-muted)', fontWeight: 700, fontSize: '0.72rem', textTransform: 'uppercase' }}>Created</th>
-                <th style={{ padding: '12px 16px', textAlign: 'left', color: 'var(--sa-text-muted)', fontWeight: 700, fontSize: '0.72rem', textTransform: 'uppercase' }}>Last Login</th>
+                <SortableTh label="Administrator" sortKey="name" sort={tableSort} onSort={toggleTableSort} style={{ padding: '12px 16px', textAlign: 'left', color: 'var(--sa-text-muted)', fontWeight: 700, fontSize: '0.72rem', textTransform: 'uppercase' }} />
+                <SortableTh label="Email" sortKey="email" sort={tableSort} onSort={toggleTableSort} style={{ padding: '12px 16px', textAlign: 'left', color: 'var(--sa-text-muted)', fontWeight: 700, fontSize: '0.72rem', textTransform: 'uppercase' }} />
+                <SortableTh label="Role Scope" sortKey="role" sort={tableSort} onSort={toggleTableSort} style={{ padding: '12px 16px', textAlign: 'left', color: 'var(--sa-text-muted)', fontWeight: 700, fontSize: '0.72rem', textTransform: 'uppercase' }} />
+                <SortableTh label="Status" sortKey="is_active" sort={tableSort} onSort={toggleTableSort} style={{ padding: '12px 16px', textAlign: 'left', color: 'var(--sa-text-muted)', fontWeight: 700, fontSize: '0.72rem', textTransform: 'uppercase' }} />
+                <SortableTh label="Created" sortKey="created_at" sort={tableSort} onSort={toggleTableSort} style={{ padding: '12px 16px', textAlign: 'left', color: 'var(--sa-text-muted)', fontWeight: 700, fontSize: '0.72rem', textTransform: 'uppercase' }} />
+                <SortableTh label="Last Login" sortKey="last_login_at" sort={tableSort} onSort={toggleTableSort} style={{ padding: '12px 16px', textAlign: 'left', color: 'var(--sa-text-muted)', fontWeight: 700, fontSize: '0.72rem', textTransform: 'uppercase' }} />
                 <th style={{ padding: '12px 16px', textAlign: 'right', color: 'var(--sa-text-muted)', fontWeight: 700, fontSize: '0.72rem', textTransform: 'uppercase' }}>Actions</th>
               </tr>
             </thead>
@@ -257,7 +263,7 @@ export default function SuperAdminsPage() {
                   </td>
                 </tr>
               ) : (
-                filteredAdmins.map((u) => {
+                sortedRows.map((u) => {
                   const isCurrent = currentUser?.id === u.id;
                   return (
                     <tr key={u.id} style={{ borderBottom: '1px solid rgba(255, 255, 255, 0.04)' }}>
@@ -364,9 +370,12 @@ export default function SuperAdminsPage() {
                     Initial Password
                   </label>
                   <input
-                    type="text"
+                    type="password"
+                    required
+                    minLength={8}
+                    autoComplete="new-password"
                     style={{ width: '100%', padding: '8px 12px', fontFamily: 'var(--sa-font-mono)' }}
-                    placeholder="SuperAdmin@Dev2026!"
+                    placeholder="Minimum 8 characters"
                     value={newPassword}
                     onChange={(e) => setNewPassword(e.target.value)}
                   />

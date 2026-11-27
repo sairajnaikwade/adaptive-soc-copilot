@@ -11,6 +11,10 @@ import {
   Lock, KeyRound, Mail, RefreshCw, ShieldOff, Shield,
 } from 'lucide-react';
 import SuperAdminLayout from '../../components/superadmin/SuperAdminLayout';
+import SortableTh from '../../components/common/SortableTh';
+import { useSortableData } from '../../hooks/useSortableData';
+
+const TABLE_SORT_ACCESSORS = {};
 
 const MOCK_ACCOUNTS = [
   { id: 'u-1', name: 'Ravi Kumar',   email: 'admin@sanjivani.edu', org: 'Sanjivani College', role: 'ADMIN',   status: 'Active',   lastLogin: '2026-09-30T08:00:00Z', createdAt: '2026-01-15T00:00:00Z', locked: false },
@@ -180,6 +184,8 @@ export default function AccountAccessPage() {
   const totalLocked   = accounts.filter(a => a.locked).length;
   const totalAdmins   = accounts.filter(a => a.role === 'ADMIN').length;
 
+  const { sorted: sortedRows, sort: tableSort, toggleSort: toggleTableSort } = useSortableData(filtered, TABLE_SORT_ACCESSORS);
+
   return (
     <SuperAdminLayout pageTitle="Account &amp; Access">
       <div className="sa-page">
@@ -233,11 +239,11 @@ export default function AccountAccessPage() {
             <div className="sa-table-wrap" style={{ borderRadius: 'var(--sa-r-card)' }}>
               <table className="sa-table">
                 <thead><tr>
-                  <th>Name</th><th>Email</th><th>Organization</th>
-                  <th>Role</th><th>Status</th><th>Last Login</th><th>Actions</th>
+                  <SortableTh label="Name" sortKey="name" sort={tableSort} onSort={toggleTableSort} /><SortableTh label="Email" sortKey="email" sort={tableSort} onSort={toggleTableSort} /><SortableTh label="Organization" sortKey="org" sort={tableSort} onSort={toggleTableSort} />
+                  <SortableTh label="Role" sortKey="role" sort={tableSort} onSort={toggleTableSort} /><SortableTh label="Status" sortKey="status" sort={tableSort} onSort={toggleTableSort} /><SortableTh label="Last Login" sortKey="lastLogin" sort={tableSort} onSort={toggleTableSort} /><th>Actions</th>
                 </tr></thead>
                 <tbody>
-                  {filtered.map((a) => (
+                  {sortedRows.map((a) => (
                     <tr key={a.id}>
                       <td>
                         <div className="sa-table-primary">{a.name}</div>

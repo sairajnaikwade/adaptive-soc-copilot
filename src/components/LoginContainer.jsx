@@ -15,6 +15,7 @@ import {
   User,
   ChevronRight,
 } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import RoleSelector from './RoleSelector';
 import LoginInput from './LoginInput';
 import OtpInput from './OtpInput';
@@ -933,13 +934,13 @@ export default function LoginContainer({ mode = 'client' }) {
         {/* Terms Footer */}
         <p className="terms-footer" style={{ marginTop: '12px' }}>
           By signing in, you agree to our{' '}
-          <a href="#" id="terms-link" className="terms-link" onClick={(e) => e.preventDefault()}>
+          <Link to="/terms" id="terms-link" className="terms-link">
             Terms of Service
-          </a>{' '}
+          </Link>{' '}
           and{' '}
-          <a href="#" id="privacy-link" className="terms-link" onClick={(e) => e.preventDefault()}>
+          <Link to="/privacy" id="privacy-link" className="terms-link">
             Privacy Policy
-          </a>
+          </Link>
         </p>
       </section>
     </div>

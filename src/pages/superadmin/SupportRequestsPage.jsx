@@ -12,6 +12,13 @@ import {
   Search, X, Eye, Flag, StickyNote, Inbox,
 } from 'lucide-react';
 import SuperAdminLayout from '../../components/superadmin/SuperAdminLayout';
+import SortableTh from '../../components/common/SortableTh';
+import { useSortableData } from '../../hooks/useSortableData';
+
+// Column sort accessors for values that need converting before comparison
+const TABLE_SORT_ACCESSORS = {
+  priority: (r) => ({ Critical: 4, High: 3, Medium: 2, Low: 1 }[r.priority] || 0),
+};
 
 /* ─── Mock data — replace with API call when backend is ready ─── */
 const MOCK_REQUESTS = [
@@ -178,6 +185,8 @@ export default function SupportRequestsPage() {
   function updatePriority(id, priority) { setRequests(prev => prev.map(r => r.id === id ? { ...r, priority } : r)); if (selected?.id === id) setSelected(p => ({ ...p, priority })); }
   function addNote(id, note)            { setRequests(prev => prev.map(r => r.id === id ? { ...r, notes: [...r.notes, note] } : r)); if (selected?.id === id) setSelected(p => ({ ...p, notes: [...p.notes, note] })); }
 
+  const { sorted: sortedRows, sort: tableSort, toggleSort: toggleTableSort } = useSortableData(filtered, TABLE_SORT_ACCESSORS);
+
   return (
     <SuperAdminLayout pageTitle="Support Requests">
       <div className="sa-page">
@@ -219,11 +228,11 @@ export default function SupportRequestsPage() {
             <div className="sa-table-wrap" style={{ borderRadius: 'var(--sa-r-card)' }}>
               <table className="sa-table">
                 <thead><tr>
-                  <th>Request</th><th>Organization</th><th>Requested By</th>
-                  <th>Category</th><th>Priority</th><th>Status</th><th>Created</th><th>Actions</th>
+                  <SortableTh label="Request" sortKey="request" sort={tableSort} onSort={toggleTableSort} /><SortableTh label="Organization" sortKey="org" sort={tableSort} onSort={toggleTableSort} /><SortableTh label="Requested By" sortKey="requestedBy" sort={tableSort} onSort={toggleTableSort} />
+                  <SortableTh label="Category" sortKey="category" sort={tableSort} onSort={toggleTableSort} /><SortableTh label="Priority" sortKey="priority" sort={tableSort} onSort={toggleTableSort} /><SortableTh label="Status" sortKey="status" sort={tableSort} onSort={toggleTableSort} /><SortableTh label="Created" sortKey="created" sort={tableSort} onSort={toggleTableSort} /><th>Actions</th>
                 </tr></thead>
                 <tbody>
-                  {filtered.map((r) => (
+                  {sortedRows.map((r) => (
                     <tr key={r.id}>
                       <td>
                         <div className="sa-table-primary">{r.request}</div>

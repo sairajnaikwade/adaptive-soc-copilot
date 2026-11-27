@@ -12,6 +12,12 @@ import {
 } from 'lucide-react';
 import ClientLayout from '../../components/client/ClientLayout';
 import { fetchProtectedWebsites } from '../../services/securityApi';
+import SortableTh from '../../components/common/SortableTh';
+import { useSortableData } from '../../hooks/useSortableData';
+
+const APP_SORT_ACCESSORS = {
+  name: (w) => w.name || w.website_name,
+};
 
 function formatRelativeTime(dateStr) {
   if (!dateStr) return 'Never';
@@ -28,6 +34,7 @@ function formatRelativeTime(dateStr) {
 export default function ProtectedAppsPage() {
   const [websites, setWebsites] = useState([]);
   const [loading, setLoading] = useState(true);
+  const { sorted: sortedWebsites, sort, toggleSort } = useSortableData(websites, APP_SORT_ACCESSORS);
 
   async function loadWebsites() {
     setLoading(true);
@@ -56,28 +63,28 @@ export default function ProtectedAppsPage() {
             </div>
           </div>
 
-          <div className="sec-table-wrap">
-            <table className="sec-table">
-              <thead>
+        <div className="sec-table-wrap">
+          <table className="sec-table">
+            <thead>
+              <tr>
+                <SortableTh label="App ID" sortKey="website_id" sort={sort} onSort={toggleSort} />
+                <SortableTh label="Application Name" sortKey="name" sort={sort} onSort={toggleSort} />
+                <SortableTh label="Target URL" sortKey="website_url" sort={sort} onSort={toggleSort} />
+                <SortableTh label="Environment" sortKey="environment" sort={sort} onSort={toggleSort} />
+                <SortableTh label="Integration Status" sortKey="integration_status" sort={sort} onSort={toggleSort} />
+                <SortableTh label="Last Ingested Event" sortKey="last_event_at" sort={sort} onSort={toggleSort} />
+                <SortableTh label="Total Events" sortKey="event_count" sort={sort} onSort={toggleSort} />
+              </tr>
+            </thead>
+            <tbody>
+              {loading ? (
                 <tr>
-                  <th>App ID</th>
-                  <th>Application Name</th>
-                  <th>Target URL</th>
-                  <th>Environment</th>
-                  <th>Integration Status</th>
-                  <th>Last Ingested Event</th>
-                  <th>Total Events</th>
+                  <td colSpan={7} style={{ textAlign: 'center', padding: '40px 20px', color: 'var(--sa-text-muted)' }}>
+                    <RefreshCw size={24} className="sa-spin" style={{ marginBottom: 8, display: 'inline-block' }} />
+                    <div>Loading protected applications...</div>
+                  </td>
                 </tr>
-              </thead>
-              <tbody>
-                {loading ? (
-                  <tr>
-                    <td colSpan={7} style={{ textAlign: 'center', padding: '40px 20px', color: 'var(--sa-text-muted)' }}>
-                      <RefreshCw size={24} className="sa-spin" style={{ marginBottom: 8, display: 'inline-block' }} />
-                      <div>Loading protected applications…</div>
-                    </td>
-                  </tr>
-                ) : websites.length === 0 ? (
+              ) : websites.length === 0 ? (
                   <tr>
                     <td colSpan={7} style={{ textAlign: 'center', padding: '48px 20px', color: 'var(--sa-text-sub)' }}>
                       <Layers size={32} style={{ color: 'var(--sa-text-muted)', marginBottom: 8 }} />
@@ -90,7 +97,7 @@ export default function ProtectedAppsPage() {
                     </td>
                   </tr>
                 ) : (
-                  websites.map((w) => (
+                  sortedWebsites.map((w) => (
                     <tr key={w.id}>
                       <td>
                         <span style={{ fontFamily: 'var(--sa-font-mono)', fontWeight: 700, color: 'var(--sa-green-bright)' }}>

@@ -291,6 +291,22 @@ export async function logoutRequest() {
   }
 }
 
+/**
+ * Sign out: notify the server (best effort, records the logout in the audit log)
+ * and clear the local session. keepalive lets the request finish across the redirect.
+ */
+export function signOut() {
+  const token = getAccessToken();
+  if (token) {
+    fetch(`${BASE}/logout`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      keepalive: true,
+    }).catch(() => {});
+  }
+  clearSession();
+}
+
 /** Get remembered email from localStorage (set when "Remember me" is checked). */
 export function getRememberedEmail() {
   return localStorage.getItem(REMEMBER_KEY) || '';

@@ -11,6 +11,13 @@ import {
   Eye, RefreshCw, PowerOff, Power, Copy, AlertTriangle,
 } from 'lucide-react';
 import SuperAdminLayout from '../../components/superadmin/SuperAdminLayout';
+import SortableTh from '../../components/common/SortableTh';
+import { useSortableData } from '../../hooks/useSortableData';
+
+// Column sort accessors for values that need converting before comparison
+const TABLE_SORT_ACCESSORS = {
+  lastEvent: (i) => { const m = /^(\d+)\s*(min|h|d)/.exec(i.lastEvent || ''); return m ? Number(m[1]) * ({ min: 1, h: 60, d: 1440 }[m[2]]) : null; },
+};
 
 const MOCK_INTEGRATIONS = [
   { id: 'int-1', app: 'College ERP',     org: 'Sanjivani College', url: 'https://erp.sanjivani.edu',   type: 'REST API', status: 'Connected',    lastEvent: '2 min ago',   apiKeyStatus: 'Active',      created: '2026-01-15T00:00:00Z' },
@@ -173,6 +180,8 @@ export default function IntegrationsPage() {
   const pending      = integrations.filter(i => i.status === 'Pending').length;
   const disconnected = integrations.filter(i => i.status === 'Disconnected').length;
 
+  const { sorted: sortedRows, sort: tableSort, toggleSort: toggleTableSort } = useSortableData(filtered, TABLE_SORT_ACCESSORS);
+
   return (
     <SuperAdminLayout pageTitle="Integrations">
       <div className="sa-page">
@@ -226,11 +235,11 @@ export default function IntegrationsPage() {
             <div className="sa-table-wrap" style={{ borderRadius: 'var(--sa-r-card)' }}>
               <table className="sa-table">
                 <thead><tr>
-                  <th>Application</th><th>Organization</th><th>Integration Type</th>
-                  <th>Status</th><th>Last Event</th><th>API Key Status</th><th>Actions</th>
+                  <SortableTh label="Application" sortKey="app" sort={tableSort} onSort={toggleTableSort} /><SortableTh label="Organization" sortKey="org" sort={tableSort} onSort={toggleTableSort} /><SortableTh label="Integration Type" sortKey="type" sort={tableSort} onSort={toggleTableSort} />
+                  <SortableTh label="Status" sortKey="status" sort={tableSort} onSort={toggleTableSort} /><SortableTh label="Last Event" sortKey="lastEvent" sort={tableSort} onSort={toggleTableSort} /><SortableTh label="API Key Status" sortKey="apiKeyStatus" sort={tableSort} onSort={toggleTableSort} /><th>Actions</th>
                 </tr></thead>
                 <tbody>
-                  {filtered.map((i) => (
+                  {sortedRows.map((i) => (
                     <tr key={i.id}>
                       <td>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>

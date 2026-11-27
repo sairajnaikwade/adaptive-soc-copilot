@@ -3,21 +3,24 @@
  *
  * Frontend service that manages the authenticated Server-Sent Events (SSE) connection.
  *
- * Features:
- * - Singleton connection lifecycle per authenticated session
- * - Live connection status tracking (LIVE, CONNECTING, RECONNECTING, OFFLINE)
- * - Exponential backoff auto-reconnection
- * - Tab visibility and browser network online/offline resilience
- * - Event-driven pub/sub architecture for React components
- * - Zero external dependencies (pure browser EventSource API)
+ * Security Architecture & Guarantees:
+ * - Uses fetch() with ReadableStream and Authorization: Bearer <token> header.
+ * - Zero query-string token exposure (eliminates access token leakage into proxy/access logs).
+ * - Singleton connection lifecycle per authenticated session.
+ * - Live connection status tracking (LIVE, CONNECTING, RECONNECTING, OFFLINE).
+ * - Automatic token refresh on HTTP 401 without infinite loops.
+ * - Exponential backoff auto-reconnection and tab visibility / network resilience.
+ * - Clean cancellation via AbortController on component unmount or logout.
+ * - Event-driven pub/sub architecture for React components with zero external dependencies.
  */
-import { getValidAccessToken, getAccessToken, getSessionUser, parseJwtPayload } from './authApi';
+import { getValidAccessToken, getAccessToken, getSessionUser, parseJwtPayload, refreshAccessToken } from './authApi';
 
-let eventSource = null;
+let abortController = null;
 let connectionStatus = 'OFFLINE'; // 'LIVE' | 'CONNECTING' | 'RECONNECTING' | 'OFFLINE'
 let retryCount = 0;
 let reconnectTimer = null;
 let explicitClose = false;
+let isRefreshing = false;
 
 // Subscriptions map: eventType -> Set of callback functions
 const subscribers = new Map();
@@ -134,9 +137,48 @@ function scheduleReconnect() {
 }
 
 /**
- * Initialize authenticated real-time stream connection
+ * Parse an SSE block into event type and data payload.
+ * Correctly handles multiline data fields, comments, and heartbeats.
  */
-export async function initRealtimeConnection() {
+function parseAndDispatchSseBlock(block) {
+  const lines = block.split('\n');
+  let eventType = 'message';
+  const dataLines = [];
+
+  for (const rawLine of lines) {
+    const line = rawLine.trimEnd();
+    if (!line || line.startsWith(':')) {
+      // Empty line or comment/heartbeat line — keep connection alive and ignore payload
+      continue;
+    }
+    if (line.startsWith('event:')) {
+      eventType = line.slice(6).trim();
+    } else if (line.startsWith('data:')) {
+      dataLines.push(line.slice(5).trim());
+    }
+  }
+
+  if (dataLines.length > 0) {
+    const rawData = dataLines.join('\n');
+    try {
+      const parsed = JSON.parse(rawData);
+      if (eventType === 'SYSTEM_STATUS' && parsed.status === 'LIVE') {
+        setStatus('LIVE');
+      }
+      dispatchEvent(eventType, parsed);
+    } catch (err) {
+      console.warn(`[Realtime Client] Failed to parse ${eventType} payload:`, err);
+    }
+  }
+}
+
+/**
+ * Initialize authenticated real-time stream connection via fetch() ReadableStream.
+ * Transmits the JWT exclusively via the Authorization: Bearer header.
+ *
+ * @param {boolean} [isRetry=false] - Whether this call is an immediate post-refresh retry
+ */
+export async function initRealtimeConnection(isRetry = false) {
   const token = await getValidAccessToken();
   if (!token) {
     setStatus('OFFLINE');
@@ -146,9 +188,9 @@ export async function initRealtimeConnection() {
   // Gracefully handle Super Admin and unsupported roles:
   // Do not connect to tenant-specific telemetry stream and prevent 403 / reconnect loops.
   if (!isStreamSupported()) {
-    if (eventSource) {
-      eventSource.close();
-      eventSource = null;
+    if (abortController) {
+      try { abortController.abort(); } catch {}
+      abortController = null;
     }
     if (reconnectTimer) {
       clearTimeout(reconnectTimer);
@@ -159,80 +201,122 @@ export async function initRealtimeConnection() {
     return null;
   }
 
-  if (eventSource && (eventSource.readyState === EventSource.OPEN || eventSource.readyState === EventSource.CONNECTING)) {
-    return eventSource;
+  // If already connected or connecting, do not open redundant connections
+  if (abortController && (connectionStatus === 'LIVE' || connectionStatus === 'CONNECTING')) {
+    return abortController;
+  }
+
+  // Cancel any existing controller before opening a new connection
+  if (abortController) {
+    try { abortController.abort(); } catch {}
+    abortController = null;
   }
 
   explicitClose = false;
   setStatus(retryCount > 0 ? 'RECONNECTING' : 'CONNECTING');
 
+  const controller = new AbortController();
+  abortController = controller;
+  const signal = controller.signal;
+
   try {
-    if (eventSource) {
-      eventSource.close();
-    }
-
-    const streamUrl = `/api/security/stream?token=${encodeURIComponent(token)}`;
-    eventSource = new EventSource(streamUrl);
-
-    eventSource.onopen = () => {
-      retryCount = 0;
-      setStatus('LIVE');
-      console.log('[Realtime Client] ✅ Connected to 24/7 SOC Security Stream.');
-    };
-
-    eventSource.onerror = (err) => {
-      console.warn('[Realtime Client] Stream connection interrupted:', err);
-      if (eventSource) {
-        eventSource.close();
-        eventSource = null;
-      }
-
-      if (!isStreamSupported()) {
-        explicitClose = true;
-        setStatus('OFFLINE');
-        return;
-      }
-
-      scheduleReconnect();
-    };
-
-    // Standard SOC Event Handlers
-    const supportedEvents = [
-      'SYSTEM_STATUS',
-      'SECURITY_EVENT',
-      'THREAT_ALERT',
-      'INCIDENT_CREATED',
-      'INCIDENT_UPDATED',
-      'TRUST_SCORE_UPDATED',
-      'THREAT_CONFIDENCE_UPDATED',
-      'ANALYST_FLAG',
-      'RESPONSE_ACTION',
-    ];
-
-    supportedEvents.forEach((eventType) => {
-      eventSource.addEventListener(eventType, (e) => {
-        try {
-          const parsed = JSON.parse(e.data);
-          if (eventType === 'SYSTEM_STATUS' && parsed.status === 'LIVE') {
-            setStatus('LIVE');
-          }
-          dispatchEvent(eventType, parsed);
-        } catch (err) {
-          console.warn(`[Realtime Client] Failed to parse ${eventType} payload:`, err);
-        }
-      });
+    const streamUrl = '/api/security/stream';
+    const response = await fetch(streamUrl, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: 'text/event-stream',
+      },
+      signal,
     });
 
+    // Handle token expiry on connection attempt
+    if (response.status === 401) {
+      if (!isRetry && !isRefreshing) {
+        isRefreshing = true;
+        console.warn('[Realtime Client] Stream received 401. Attempting silent token refresh...');
+        try {
+          const freshToken = await refreshAccessToken();
+          isRefreshing = false;
+          if (freshToken) {
+            return initRealtimeConnection(true);
+          }
+        } catch {
+          isRefreshing = false;
+        }
+      }
+      console.warn('[Realtime Client] Authentication expired or refresh failed. Closing stream.');
+      explicitClose = true;
+      setStatus('OFFLINE');
+      return null;
+    }
+
+    // Role guard or deactivated organization
+    if (response.status === 403) {
+      console.warn('[Realtime Client] Telemetry stream not authorized for this role or organization (403).');
+      explicitClose = true;
+      setStatus('OFFLINE');
+      return null;
+    }
+
+    if (!response.ok) {
+      throw new Error(`HTTP stream handshake failed: ${response.status} ${response.statusText}`);
+    }
+
+    if (!response.body) {
+      throw new Error('ReadableStream not supported by browser response body.');
+    }
+
+    retryCount = 0;
+    setStatus('LIVE');
+    console.log('[Realtime Client] Connected to 24/7 SOC Security Stream via secure Bearer header.');
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let buffer = '';
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+
+        buffer += decoder.decode(value, { stream: true });
+        // Normalize CRLF to LF
+        buffer = buffer.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+
+        const parts = buffer.split('\n\n');
+        // Keep the last partial chunk in buffer
+        buffer = parts.pop() || '';
+
+        for (const block of parts) {
+          if (!block.trim()) continue;
+          parseAndDispatchSseBlock(block);
+        }
+      }
+    } catch (readErr) {
+      if (signal.aborted) {
+        // Intentional client-side disconnect
+        return null;
+      }
+      console.warn('[Realtime Client] Stream read interrupted:', readErr.message || readErr);
+    } finally {
+      if (!signal.aborted && !explicitClose) {
+        scheduleReconnect();
+      }
+    }
   } catch (err) {
-    console.error('[Realtime Client] Initialization error:', err);
+    if (signal.aborted) {
+      return null;
+    }
+    console.error('[Realtime Client] Stream connection error:', err.message || err);
     scheduleReconnect();
   }
 
-  return eventSource;
+  return abortController;
 }
 
 /**
- * Close stream cleanly (e.g. on logout)
+ * Close stream cleanly (e.g. on logout or component unmount)
  */
 export function closeRealtimeConnection() {
   explicitClose = true;
@@ -240,9 +324,11 @@ export function closeRealtimeConnection() {
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
   }
-  if (eventSource) {
-    eventSource.close();
-    eventSource = null;
+  if (abortController) {
+    try {
+      abortController.abort();
+    } catch {}
+    abortController = null;
   }
   retryCount = 0;
   setStatus('OFFLINE');
@@ -262,7 +348,7 @@ export function subscribeToRealtimeEvent(eventType, callback) {
   subscribers.get(eventType).add(callback);
 
   // Auto-connect only if stream is supported for this role
-  if (isStreamSupported() && (!eventSource || eventSource.readyState === EventSource.CLOSED)) {
+  if (isStreamSupported() && (!abortController || connectionStatus === 'OFFLINE')) {
     initRealtimeConnection();
   }
 

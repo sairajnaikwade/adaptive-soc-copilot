@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   Activity,
   AlertTriangle,
@@ -17,6 +18,8 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import ClientLayout from '../../components/client/ClientLayout';
+import SortableTh from '../../components/common/SortableTh';
+import { toggleSortState } from '../../hooks/useSortableData';
 import EventDetailsDrawer from '../../components/client/EventDetailsDrawer';
 import {
   fetchSecurityEvents,
@@ -45,6 +48,20 @@ function formatExactTime(dateStr) {
 }
 
 export default function SecurityEventsPage() {
+  const [searchParams] = useSearchParams();
+  const initialSearch = searchParams.get('search') || '';
+  const initialWebsite = searchParams.get('website') || 'ALL';
+  // Remount when a new global search or website link arrives so the filters start from it
+  return (
+    <SecurityEventsView
+      key={`${initialSearch}|${initialWebsite}`}
+      initialSearch={initialSearch}
+      initialWebsite={initialWebsite}
+    />
+  );
+}
+
+function SecurityEventsView({ initialSearch, initialWebsite }) {
   // Data states
   const [events, setEvents] = useState([]);
   const [stats, setStats] = useState(null);
@@ -53,13 +70,17 @@ export default function SecurityEventsPage() {
   const [selectedEvent, setSelectedEvent] = useState(null);
 
   // Filter states
-  const [search, setSearch] = useState('');
-  const [websiteFilter, setWebsiteFilter] = useState('ALL');
+  const [search, setSearch] = useState(initialSearch);
+  const [debouncedSearch, setDebouncedSearch] = useState(initialSearch);
+  const [websiteFilter, setWebsiteFilter] = useState(initialWebsite);
   const [typeFilter, setTypeFilter] = useState('ALL');
   const [resultFilter, setResultFilter] = useState('ALL');
   const [severityFilter, setSeverityFilter] = useState('ALL');
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [timeRange, setTimeRange] = useState('all');
+  // Server-side sort (the table is paginated, so sorting only the current page would mislead)
+  const [sort, setSort] = useState({ key: 'timestamp', dir: 'desc' });
+  const handleSort = (key) => setSort((prev) => toggleSortState(prev, key));
 
   // UI state
   const [loading, setLoading] = useState(true);
@@ -68,6 +89,13 @@ export default function SecurityEventsPage() {
   const [error, setError] = useState(null);
 
   const searchTimeoutRef = useRef(null);
+
+  // Debounce typing so each keystroke does not fire a request (the API is rate limited)
+  useEffect(() => {
+    clearTimeout(searchTimeoutRef.current);
+    searchTimeoutRef.current = setTimeout(() => setDebouncedSearch(search), 350);
+    return () => clearTimeout(searchTimeoutRef.current);
+  }, [search]);
 
   // Load apps once
   useEffect(() => {
@@ -102,7 +130,9 @@ export default function SecurityEventsPage() {
       severity: severityFilter,
       status: statusFilter,
       time_range: timeRange,
-      search: search.trim() || undefined,
+      sort_by: sort.key,
+      order: sort.dir,
+      search: debouncedSearch.trim() || undefined,
     };
 
     try {
@@ -121,7 +151,7 @@ export default function SecurityEventsPage() {
       if (!isSilent) setLoading(false);
       setRefreshing(false);
     }
-  }, [websiteFilter, typeFilter, resultFilter, severityFilter, statusFilter, timeRange, search]);
+  }, [websiteFilter, typeFilter, resultFilter, severityFilter, statusFilter, timeRange, debouncedSearch, sort]);
 
   // Initial and reactive load
   useEffect(() => {
@@ -437,15 +467,15 @@ export default function SecurityEventsPage() {
           <table className="sec-table">
             <thead>
               <tr>
-                <th>Timestamp</th>
-                <th>Event Type</th>
-                <th>Application</th>
-                <th>User Identifier</th>
-                <th>Source IP</th>
-                <th>Endpoint & Method</th>
-                <th>Result</th>
-                <th>Severity</th>
-                <th>Status</th>
+                <SortableTh label="Timestamp" sortKey="timestamp" sort={sort} onSort={handleSort} />
+                <SortableTh label="Event Type" sortKey="event_type" sort={sort} onSort={handleSort} />
+                <SortableTh label="Application" sortKey="website" sort={sort} onSort={handleSort} />
+                <SortableTh label="User Identifier" sortKey="user_id" sort={sort} onSort={handleSort} />
+                <SortableTh label="Source IP" sortKey="ip_address" sort={sort} onSort={handleSort} />
+                <SortableTh label="Endpoint & Method" sortKey="endpoint" sort={sort} onSort={handleSort} />
+                <SortableTh label="Result" sortKey="result" sort={sort} onSort={handleSort} />
+                <SortableTh label="Severity" sortKey="severity" sort={sort} onSort={handleSort} />
+                <SortableTh label="Status" sortKey="status" sort={sort} onSort={handleSort} />
                 <th style={{ textAlign: 'right' }}>Actions</th>
               </tr>
             </thead>

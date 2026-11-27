@@ -205,6 +205,10 @@ export async function fetchSecurityOverview() {
 // Audit Logs
 // ---------------------------------------------------------------------------
 /** GET /api/super-admin/audit-logs */
-export async function fetchAuditLogs({ page = 1, limit = 50 } = {}) {
-  return apiFetch('GET', `/audit-logs?page=${page}&limit=${limit}`);
+export async function fetchAuditLogs({ page = 1, limit = 50, sortBy, order, search } = {}) {
+  const query = new URLSearchParams({ page: String(page), limit: String(limit) });
+  if (sortBy) query.append('sort_by', sortBy);
+  if (order) query.append('order', order);
+  if (search && search.trim()) query.append('search', search.trim());
+  return apiFetch('GET', `/audit-logs?${query.toString()}`);
 }

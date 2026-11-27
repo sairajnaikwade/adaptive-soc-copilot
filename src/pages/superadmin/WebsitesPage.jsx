@@ -43,6 +43,10 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import SuperAdminLayout from '../../components/superadmin/SuperAdminLayout';
+import SortableTh from '../../components/common/SortableTh';
+import { useSortableData } from '../../hooks/useSortableData';
+
+const TABLE_SORT_ACCESSORS = {};
 import {
   fetchWebsites,
   fetchClients,
@@ -112,8 +116,14 @@ export default function WebsitesPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
-  // Filters & Search
-  const [searchTerm, setSearchTerm] = useState('');
+  // Filters & Search (the topbar global search arrives as ?q=)
+  const queryParam = searchParams.get('q') || '';
+  const [searchTerm, setSearchTerm] = useState(queryParam);
+  const [appliedQueryParam, setAppliedQueryParam] = useState(queryParam);
+  if (queryParam !== appliedQueryParam) {
+    setAppliedQueryParam(queryParam);
+    setSearchTerm(queryParam);
+  }
   const [filterWebsiteStatus, setFilterWebsiteStatus] = useState('ALL'); // ALL, ACTIVE, DISABLED
   const [filterIntegrationStatus, setFilterIntegrationStatus] = useState('ALL'); // ALL, CONNECTED, PENDING, DISCONNECTED, REVOKED
   const [filterClient, setFilterClient] = useState('ALL');
@@ -553,6 +563,8 @@ Never expose the API key or secret key in frontend/client-side code.`;
     });
   }, [websites, searchTerm, filterWebsiteStatus, filterIntegrationStatus, filterClient, filterEnv]);
 
+  const { sorted: sortedRows, sort: tableSort, toggleSort: toggleTableSort } = useSortableData(filteredWebsites, TABLE_SORT_ACCESSORS);
+
   return (
     <SuperAdminLayout pageTitle="Websites & Applications">
       <div className="sa-page">
@@ -600,7 +612,7 @@ Never expose the API key or secret key in frontend/client-side code.`;
         </div>
 
         {/* ── Summary Metric Cards ── */}
-        <div className="sa-kpi-grid" style={{ gridTemplateColumns: 'repeat(4, 1fr)' }}>
+        <div className="sa-kpi-grid sa-kpi-grid--4">
           {/* Card 1: Total Websites */}
           <div className="sa-kpi-card" style={{ '--kpi-accent': '#16B8FF', '--kpi-accent-border': '#16B8FF55' }}>
             <div className="sa-kpi-header">
@@ -835,19 +847,19 @@ Never expose the API key or secret key in frontend/client-side code.`;
               <table className="sa-table">
                 <thead>
                   <tr>
-                    <th style={{ width: 100 }}>Website ID</th>
-                    <th>Website Name</th>
-                    <th>Client</th>
-                    <th>Type</th>
-                    <th>Environment</th>
-                    <th>Integration Status</th>
-                    <th>Last Event</th>
-                    <th style={{ width: 110 }}>Status</th>
+                    <SortableTh label="Website ID" sortKey="website_id" sort={tableSort} onSort={toggleTableSort} style={{ width: 100 }} />
+                    <SortableTh label="Website Name" sortKey="name" sort={tableSort} onSort={toggleTableSort} />
+                    <SortableTh label="Client" sortKey="client_name" sort={tableSort} onSort={toggleTableSort} />
+                    <SortableTh label="Type" sortKey="website_type" sort={tableSort} onSort={toggleTableSort} />
+                    <SortableTh label="Environment" sortKey="environment" sort={tableSort} onSort={toggleTableSort} />
+                    <SortableTh label="Integration Status" sortKey="integration_status" sort={tableSort} onSort={toggleTableSort} />
+                    <SortableTh label="Last Event" sortKey="last_event_at" sort={tableSort} onSort={toggleTableSort} />
+                    <SortableTh label="Status" sortKey="status" sort={tableSort} onSort={toggleTableSort} style={{ width: 110 }} />
                     <th style={{ textAlign: 'right', width: 160 }}>Actions</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredWebsites.map((w, index) => {
+                  {sortedRows.map((w, index) => {
                     const isConnected = w.integration_status === 'CONNECTED';
                     const isPending = w.integration_status === 'PENDING';
                     const isRevoked = w.integration_status === 'REVOKED';

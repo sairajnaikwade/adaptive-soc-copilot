@@ -44,8 +44,13 @@ import {
   X,
   Code,
   Terminal,
+  Power,
 } from 'lucide-react';
 import SuperAdminLayout from '../../components/superadmin/SuperAdminLayout';
+import SortableTh from '../../components/common/SortableTh';
+import { useSortableData } from '../../hooks/useSortableData';
+
+const TABLE_SORT_ACCESSORS = {};
 import {
   getWebsite,
   updateWebsite,
@@ -128,6 +133,9 @@ export default function WebsiteDetailPage() {
   const [editType, setEditType] = useState('Web Application');
   const [editEnv, setEditEnv] = useState('Production');
   const [editDesc, setEditDesc] = useState('');
+
+  // Column sorting for the users table (declared before any early return)
+  const { sorted: sortedRows, sort: tableSort, toggleSort: toggleTableSort } = useSortableData(websiteUsers, TABLE_SORT_ACCESSORS);
 
   // Load Website Data
   const loadWebsiteData = useCallback(async () => {
@@ -307,7 +315,7 @@ export default function WebsiteDetailPage() {
         name: newUserName.trim(),
         email: newUserEmail.trim(),
         role: newUserRole, // 'ADMIN' or 'ANALYST' only
-        password: newUserPassword || 'DevPassword@2026!',
+        password: newUserPassword,
         client_id: website.client_id,
       };
 
@@ -487,7 +495,7 @@ export default function WebsiteDetailPage() {
         </div>
 
         {/* ── Sub-Navigation Tabs ── */}
-        <div style={{ display: 'flex', gap: 8, borderTop: '1px solid var(--sa-border-sub)', marginTop: 18, paddingTop: 14, overflowX: 'auto' }}>
+        <div role="tablist" aria-label="Website sections" style={{ display: 'flex', gap: 8, borderTop: '1px solid var(--sa-border-sub)', marginTop: 18, paddingTop: 14, overflowX: 'auto' }}>
           {[
             { id: 'overview',     label: 'Overview',            icon: Globe },
             { id: 'users',        label: 'Admins & Analysts',   icon: Users, count: websiteUsers.length },
@@ -502,6 +510,8 @@ export default function WebsiteDetailPage() {
               <button
                 key={tab.id}
                 onClick={() => switchTab(tab.id)}
+                role="tab"
+                aria-selected={isTabActive}
                 className={`sa-btn ${isTabActive ? 'sa-btn-primary' : 'sa-btn-subtle'}`}
                 style={{
                   padding: '7px 14px',
@@ -680,11 +690,11 @@ export default function WebsiteDetailPage() {
             <table className="sa-table" style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.82rem' }}>
               <thead>
                 <tr style={{ background: 'rgba(2, 8, 7, 0.8)', borderBottom: '1px solid var(--sa-border-sub)' }}>
-                  <th style={{ padding: '12px 16px', textAlign: 'left', color: 'var(--sa-text-muted)', fontWeight: 700, fontSize: '0.72rem', textTransform: 'uppercase' }}>User</th>
-                  <th style={{ padding: '12px 16px', textAlign: 'left', color: 'var(--sa-text-muted)', fontWeight: 700, fontSize: '0.72rem', textTransform: 'uppercase' }}>Email</th>
-                  <th style={{ padding: '12px 16px', textAlign: 'left', color: 'var(--sa-text-muted)', fontWeight: 700, fontSize: '0.72rem', textTransform: 'uppercase' }}>Role</th>
-                  <th style={{ padding: '12px 16px', textAlign: 'left', color: 'var(--sa-text-muted)', fontWeight: 700, fontSize: '0.72rem', textTransform: 'uppercase' }}>Status</th>
-                  <th style={{ padding: '12px 16px', textAlign: 'left', color: 'var(--sa-text-muted)', fontWeight: 700, fontSize: '0.72rem', textTransform: 'uppercase' }}>Created</th>
+                  <SortableTh label="User" sortKey="name" sort={tableSort} onSort={toggleTableSort} style={{ padding: '12px 16px', textAlign: 'left', color: 'var(--sa-text-muted)', fontWeight: 700, fontSize: '0.72rem', textTransform: 'uppercase' }} />
+                  <SortableTh label="Email" sortKey="email" sort={tableSort} onSort={toggleTableSort} style={{ padding: '12px 16px', textAlign: 'left', color: 'var(--sa-text-muted)', fontWeight: 700, fontSize: '0.72rem', textTransform: 'uppercase' }} />
+                  <SortableTh label="Role" sortKey="role" sort={tableSort} onSort={toggleTableSort} style={{ padding: '12px 16px', textAlign: 'left', color: 'var(--sa-text-muted)', fontWeight: 700, fontSize: '0.72rem', textTransform: 'uppercase' }} />
+                  <SortableTh label="Status" sortKey="is_active" sort={tableSort} onSort={toggleTableSort} style={{ padding: '12px 16px', textAlign: 'left', color: 'var(--sa-text-muted)', fontWeight: 700, fontSize: '0.72rem', textTransform: 'uppercase' }} />
+                  <SortableTh label="Created" sortKey="created_at" sort={tableSort} onSort={toggleTableSort} style={{ padding: '12px 16px', textAlign: 'left', color: 'var(--sa-text-muted)', fontWeight: 700, fontSize: '0.72rem', textTransform: 'uppercase' }} />
                   <th style={{ padding: '12px 16px', textAlign: 'right', color: 'var(--sa-text-muted)', fontWeight: 700, fontSize: '0.72rem', textTransform: 'uppercase' }}>Actions</th>
                 </tr>
               </thead>
@@ -696,7 +706,7 @@ export default function WebsiteDetailPage() {
                     </td>
                   </tr>
                 ) : (
-                  websiteUsers.map((u) => (
+                  sortedRows.map((u) => (
                     <tr key={u.id} style={{ borderBottom: '1px solid rgba(255, 255, 255, 0.04)' }}>
                       <td style={{ padding: '12px 16px' }}>
                         <div style={{ fontWeight: 600, color: 'var(--sa-text)' }}>{u.name}</div>
@@ -1269,9 +1279,12 @@ export default function WebsiteDetailPage() {
                     Initial Password
                   </label>
                   <input
-                    type="text"
+                    type="password"
+                    required
+                    minLength={8}
+                    autoComplete="new-password"
                     style={{ width: '100%', padding: '8px 12px', fontFamily: 'var(--sa-font-mono)' }}
-                    placeholder="Auto-generated dev password"
+                    placeholder="Minimum 8 characters"
                     value={newUserPassword}
                     onChange={(e) => setNewUserPassword(e.target.value)}
                   />

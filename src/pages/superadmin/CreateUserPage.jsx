@@ -63,8 +63,8 @@ export default function CreateUserPage() {
       return;
     }
 
-    if (isSuperAdminMode && (!form.password || form.password.trim().length < 8)) {
-      setStatus({ type: 'error', msg: 'Password must be at least 8 characters long for Super Admin accounts.' });
+    if (!form.password || form.password.trim().length < 8) {
+      setStatus({ type: 'error', msg: 'Password must be at least 8 characters long.' });
       return;
     }
 
@@ -77,7 +77,7 @@ export default function CreateUserPage() {
         role: isSuperAdminMode ? 'SUPER_ADMIN' : form.role,
         clientId: isSuperAdminMode ? null : (form.clientId || null),
         status: form.status,
-        password: form.password ? form.password.trim() : undefined,
+        password: form.password.trim(),
       };
 
       const { ok, data } = await createUser(payload);
@@ -280,22 +280,14 @@ export default function CreateUserPage() {
 
               <div className="sa-field" style={{ gridColumn: '1 / -1' }}>
                 <label htmlFor="user-password" className="sa-label">
-                  {isSuperAdminMode ? (
-                    <>Password <span className="sa-required">*</span></>
-                  ) : (
-                    <>Initial Password <span style={{ color: 'var(--sa-text-muted)', fontWeight: 400 }}>(Optional)</span></>
-                  )}
+                  {isSuperAdminMode ? 'Password' : 'Initial Password'} <span className="sa-required">*</span>
                 </label>
                 <input
                   id="user-password"
                   name="password"
                   type="password"
                   className="sa-input"
-                  placeholder={
-                    isSuperAdminMode
-                      ? 'Minimum 8 characters'
-                      : 'Leave blank to generate secure initial credential'
-                  }
+                  placeholder="Minimum 8 characters"
                   value={form.password}
                   onChange={handleChange}
                   autoComplete="new-password"

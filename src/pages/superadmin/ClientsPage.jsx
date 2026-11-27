@@ -12,7 +12,7 @@
  */
 
 import React, { useEffect, useState, useMemo } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   Building2,
   PlusCircle,
@@ -31,11 +31,23 @@ import {
   X,
 } from 'lucide-react';
 import SuperAdminLayout from '../../components/superadmin/SuperAdminLayout';
+import SortableTh from '../../components/common/SortableTh';
+import { useSortableData } from '../../hooks/useSortableData';
+
+const TABLE_SORT_ACCESSORS = {};
 import { fetchClients, activateClient, deactivateClient } from '../../services/superAdminApi';
 
 export default function ClientsPage() {
   const [clients, setClients] = useState([]);
-  const [searchTerm, setSearchTerm] = useState('');
+  // The topbar global search links here as ?q=
+  const [searchParams] = useSearchParams();
+  const queryParam = searchParams.get('q') || '';
+  const [searchTerm, setSearchTerm] = useState(queryParam);
+  const [appliedQueryParam, setAppliedQueryParam] = useState(queryParam);
+  if (queryParam !== appliedQueryParam) {
+    setAppliedQueryParam(queryParam);
+    setSearchTerm(queryParam);
+  }
   const [filterStatus, setFilterStatus] = useState('ALL');
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -167,6 +179,8 @@ export default function ClientsPage() {
     }
   }
 
+  const { sorted: sortedRows, sort: tableSort, toggleSort: toggleTableSort } = useSortableData(filteredClients, TABLE_SORT_ACCESSORS);
+
   return (
     <SuperAdminLayout pageTitle="Client Organizations">
       <div className="sa-page">
@@ -211,7 +225,7 @@ export default function ClientsPage() {
         </div>
 
         {/* ── Summary Metric Cards ── */}
-        <div className="sa-kpi-grid" style={{ gridTemplateColumns: 'repeat(3, 1fr)' }}>
+        <div className="sa-kpi-grid sa-kpi-grid--3">
           {/* Total Clients */}
           <div className="sa-kpi-card" style={{ '--kpi-accent': '#16B8FF', '--kpi-accent-border': '#16B8FF55' }}>
             <div className="sa-kpi-header">
@@ -378,13 +392,13 @@ export default function ClientsPage() {
               <table className="sa-table">
                 <thead>
                   <tr>
-                    <th style={{ width: 110 }}>Client ID</th>
-                    <th>Client Name</th>
-                    <th>Contact Email</th>
-                    <th style={{ width: 100, textAlign: 'center' }}>Websites</th>
-                    <th style={{ width: 90, textAlign: 'center' }}>Admins</th>
-                    <th style={{ width: 90, textAlign: 'center' }}>Analysts</th>
-                    <th style={{ width: 120 }}>Status</th>
+                    <SortableTh label="Client ID" sortKey="client_code" sort={tableSort} onSort={toggleTableSort} style={{ width: 110 }} />
+                    <SortableTh label="Client Name" sortKey="name" sort={tableSort} onSort={toggleTableSort} />
+                    <SortableTh label="Contact Email" sortKey="email" sort={tableSort} onSort={toggleTableSort} />
+                    <SortableTh label="Websites" sortKey="websiteCount" sort={tableSort} onSort={toggleTableSort} style={{ width: 100, textAlign: 'center' }} />
+                    <SortableTh label="Admins" sortKey="adminCount" sort={tableSort} onSort={toggleTableSort} style={{ width: 90, textAlign: 'center' }} />
+                    <SortableTh label="Analysts" sortKey="analystCount" sort={tableSort} onSort={toggleTableSort} style={{ width: 90, textAlign: 'center' }} />
+                    <SortableTh label="Status" sortKey="status" sort={tableSort} onSort={toggleTableSort} style={{ width: 120 }} />
                     <th style={{ textAlign: 'right', width: 220 }}>Actions</th>
                   </tr>
                 </thead>
@@ -396,7 +410,7 @@ export default function ClientsPage() {
                       </td>
                     </tr>
                   ) : (
-                    filteredClients.map((c) => {
+                    sortedRows.map((c) => {
                       const isActive = c.is_active || c.status === 'ACTIVE';
                       return (
                         <tr key={c.id}>

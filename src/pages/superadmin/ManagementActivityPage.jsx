@@ -9,6 +9,10 @@
 import React, { useState, useMemo } from 'react';
 import { History, Search, X, Filter, Building2, UserCog, Globe, KeyRound, Settings, Headphones, CheckCircle } from 'lucide-react';
 import SuperAdminLayout from '../../components/superadmin/SuperAdminLayout';
+import SortableTh from '../../components/common/SortableTh';
+import { useSortableData } from '../../hooks/useSortableData';
+
+const TABLE_SORT_ACCESSORS = {};
 
 const MOCK_ACTIVITY = [
   { id: 'ma-1',  time: '2026-09-30T10:05:00Z', actor: 'superadmin@soc.com', action: 'CLIENT_CREATED',        target: 'Sanjivani College',          org: 'Sanjivani College', result: 'SUCCESS' },
@@ -93,6 +97,8 @@ export default function ManagementActivityPage() {
     return r;
   }, [search, filterAction, filterOrg]);
 
+  const { sorted: sortedRows, sort: tableSort, toggleSort: toggleTableSort } = useSortableData(filtered, TABLE_SORT_ACCESSORS);
+
   return (
     <SuperAdminLayout pageTitle="Management Activity">
       <div className="sa-page">
@@ -132,15 +138,15 @@ export default function ManagementActivityPage() {
             <div className="sa-table-wrap" style={{ borderRadius: 'var(--sa-r-card)' }}>
               <table className="sa-table">
                 <thead><tr>
-                  <th>Time</th>
-                  <th>Super Admin</th>
-                  <th>Action</th>
-                  <th>Target</th>
-                  <th>Organization</th>
-                  <th>Result</th>
+                  <SortableTh label="Time" sortKey="time" sort={tableSort} onSort={toggleTableSort} />
+                  <SortableTh label="Super Admin" sortKey="actor" sort={tableSort} onSort={toggleTableSort} />
+                  <SortableTh label="Action" sortKey="action" sort={tableSort} onSort={toggleTableSort} />
+                  <SortableTh label="Target" sortKey="target" sort={tableSort} onSort={toggleTableSort} />
+                  <SortableTh label="Organization" sortKey="org" sort={tableSort} onSort={toggleTableSort} />
+                  <SortableTh label="Result" sortKey="result" sort={tableSort} onSort={toggleTableSort} />
                 </tr></thead>
                 <tbody>
-                  {filtered.map((a) => {
+                  {sortedRows.map((a) => {
                     const Icon  = ACTION_ICONS[a.action] || History;
                     const color = ACTION_COLORS[a.action] || 'var(--sa-text-muted)';
                     return (

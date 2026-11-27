@@ -152,7 +152,7 @@ function DecoCard({ title, value, sub, bars, align = 'left' }) {
    ============================================================ */
 export function LeftSideDeco() {
   return (
-    <div style={{
+    <div className="login-side-deco" aria-hidden="true" style={{
       position: 'absolute',
       left: '1.2%',
       top: '50%',
@@ -214,7 +214,7 @@ export function LeftSideDeco() {
    ============================================================ */
 export function RightSideDeco() {
   return (
-    <div style={{
+    <div className="login-side-deco" aria-hidden="true" style={{
       position: 'absolute',
       right: '2.5%',
       top: '50%',

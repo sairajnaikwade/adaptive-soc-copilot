@@ -5,6 +5,8 @@ import './App.css';
 // ---- Login pages (existing — do NOT modify) ----
 import SuperAdminLoginPage from './pages/SuperAdminLoginPage';
 import ClientLoginPage     from './pages/ClientLoginPage';
+import TermsOfServicePage  from './pages/TermsOfServicePage';
+import PrivacyPolicyPage   from './pages/PrivacyPolicyPage';
 
 // ---- Authentication guard ----
 import RequireSuperAdmin from './components/superadmin/RequireSuperAdmin';
@@ -61,6 +63,10 @@ export default function App() {
 
         {/* Super Admin login — dedicated route, no role selector */}
         <Route path="/super-admin/login" element={<SuperAdminLoginPage />} />
+
+        {/* Legal pages */}
+        <Route path="/terms" element={<TermsOfServicePage />} />
+        <Route path="/privacy" element={<PrivacyPolicyPage />} />
 
         {/* ============================================================
             Client Organization (Admin & Analyst) protected area
@@ -215,16 +221,6 @@ export default function App() {
           element={
             <RequireClientAuth>
               <ComingSoonPage moduleKey="/security/honeypot" />
-            </RequireClientAuth>
-          }
-        />
-
-        {/* Analyst Flags Escalation */}
-        <Route
-          path="/security/analyst-flags"
-          element={
-            <RequireClientAuth>
-              <AnalystFlagsPage />
             </RequireClientAuth>
           }
         />

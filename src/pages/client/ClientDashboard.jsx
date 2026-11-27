@@ -36,6 +36,26 @@ import {
 } from '../../services/securityApi';
 import { getSessionUser } from '../../services/authApi';
 import { subscribeToRealtimeEvent, subscribeToConnectionStatus } from '../../services/realtimeClient';
+import SortableTh from '../../components/common/SortableTh';
+import { useSortableData } from '../../hooks/useSortableData';
+
+const EVENT_SORT_ACCESSORS = {
+  timestamp: (ev) => new Date(ev.timestamp || ev.created_at || 0).getTime(),
+  eventType: (ev) => ev.event_type || '',
+  userId: (ev) => ev.user_identifier || ev.user_id || '',
+  website: (ev) => ev.website_name || '',
+  ip: (ev) => ev.ip_address || '',
+  result: (ev) => ev.result || '',
+};
+
+const SITE_SORT_ACCESSORS = {
+  name: (s) => s.name || s.website_name || '',
+  websiteId: (s) => s.website_id || '',
+  url: (s) => s.website_url || '',
+  environment: (s) => s.environment || s.status || '',
+  integration: (s) => s.integration_status || '',
+  events: (s) => Number(s.total_events || s.event_count || 0),
+};
 
 export default function ClientDashboard() {
   const navigate = useNavigate();
@@ -170,6 +190,10 @@ export default function ClientDashboard() {
       return type.includes(q) || userIdent.includes(q) || web.includes(q) || ip.includes(q);
     });
   }, [liveEvents, searchQuery]);
+
+  // Sortable table hooks
+  const { sorted: sortedEvents, sort: eventSort, toggleSort: toggleEventSort } = useSortableData(displayedEvents, EVENT_SORT_ACCESSORS);
+  const { sorted: sortedSites, sort: siteSort, toggleSort: toggleSiteSort } = useSortableData(activeWebsites, SITE_SORT_ACCESSORS);
 
   // Derived real KPI metrics
   const totalEventsCount = stats?.totalEvents ?? liveEvents.length;
@@ -432,7 +456,7 @@ export default function ClientDashboard() {
               </thead>
               <tbody>
                 {displayedEvents.length > 0 ? (
-                  displayedEvents.slice(0, 7).map((ev) => {
+                  sortedEvents.slice(0, 7).map((ev) => {
                     const isFail = ev.result === 'FAILURE' || (ev.event_type || '').includes('FAIL');
                     return (
                       <tr key={ev.id || ev.event_id || Math.random()}>
@@ -527,7 +551,7 @@ export default function ClientDashboard() {
               </thead>
               <tbody>
                 {activeWebsites.length > 0 ? (
-                  activeWebsites.map((w) => (
+                  sortedSites.map((w) => (
                     <tr key={w.id}>
                       <td>
                         <div className="bold">{w.name || w.website_name || 'Application'}</div>

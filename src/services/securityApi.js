@@ -73,6 +73,21 @@ async function apiFetch(method, path, body, isRetry = false) {
   }
 }
 
+/**
+ * Event metadata arrives as an object, but may be a JSON string from older senders.
+ * Never throws: malformed values yield an empty object.
+ */
+export function parseEventMetadata(metadata) {
+  if (!metadata) return {};
+  if (typeof metadata !== 'string') return metadata;
+  try {
+    const parsed = JSON.parse(metadata);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
 /** GET /api/security/stats — Tenant security KPIs */
 export async function fetchSecurityStats() {
   return apiFetch('GET', '/stats');

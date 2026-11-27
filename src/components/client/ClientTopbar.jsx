@@ -6,12 +6,14 @@ import {
   Search,
   Globe,
   Bell,
-  HelpCircle,
   User,
   Shield,
   Layers,
   ChevronDown,
 } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import GlobalSearch from '../common/GlobalSearch';
+import { searchClientWorkspace } from '../../services/globalSearch';
 import { getSessionUser } from '../../services/authApi';
 import { subscribeToConnectionStatus } from '../../services/realtimeClient';
 
@@ -23,9 +25,8 @@ export default function ClientTopbar({
   websites = [],
   selectedWebsite = 'ALL',
   onWebsiteChange,
-  searchQuery = '',
-  onSearchChange,
 }) {
+  const navigate = useNavigate();
   const user = getSessionUser() || { name: 'Admin', role: 'ADMIN' };
   const isAnalyst = user.role === 'ANALYST';
   const roleTitle = isAnalyst ? 'SOC Security Analyst' : 'Security Administrator';
@@ -64,24 +65,23 @@ export default function ClientTopbar({
           <Menu size={20} />
         </button>
 
-        {/* Global Security Search */}
-        <div className="client-topbar-search-wrap">
-          <Search size={14} className="client-topbar-search-icon" />
-          <input
-            id="client-topbar-search"
-            type="text"
-            className="client-topbar-search-input"
-            placeholder="Search alerts, users, incidents, events..."
-            value={searchQuery}
-            onChange={(e) => onSearchChange && onSearchChange(e.target.value)}
-          />
-          <div className="client-topbar-kbd">Ctrl K</div>
-        </div>
+        {/* Global search: live results for events, websites, flags and pages; Enter opens all event matches */}
+        <GlobalSearch
+          search={searchClientWorkspace}
+          onSubmitAll={(term) => navigate(term ? `/security/events?search=${encodeURIComponent(term)}` : '/security/events')}
+          inputId="client-topbar-search"
+          placeholder="Search events, users, IPs, websites, flags…"
+          formClassName="client-topbar-search-wrap"
+          inputClassName="client-topbar-search-input"
+          icon={<Search size={14} className="client-topbar-search-icon" />}
+          hint={<div className="client-topbar-kbd">Ctrl K</div>}
+        />
       </div>
 
       {/* Right: Website Filter, Live Ingestion, Notifications, Help, User Profile */}
       <div className="sa-topbar-right client-topbar-right">
-        {/* Website Selector Dropdown */}
+        {/* Website Selector Dropdown — only on pages that filter by website */}
+        {onWebsiteChange && (
         <div className="client-website-selector-wrap">
           <Globe size={13} className="client-website-selector-icon" />
           <select
@@ -100,6 +100,7 @@ export default function ClientTopbar({
           </select>
           <ChevronDown size={12} className="client-website-selector-arrow" />
         </div>
+        )}
 
         {/* Live 24/7 Security Telemetry Stream Indicator */}
         <div
@@ -137,25 +138,14 @@ export default function ClientTopbar({
           </span>
         </div>
 
-        {/* Notifications Icon Button */}
+        {/* Notifications: opens the active alert queue */}
         <button
           className="client-icon-btn"
-          title="Security Notifications"
-          aria-label="Security Notifications"
-          onClick={() => {}}
+          title="Open threat alerts"
+          aria-label="Open threat alerts"
+          onClick={() => navigate('/security/alerts')}
         >
           <Bell size={16} />
-          <span className="client-icon-badge" />
-        </button>
-
-        {/* Help & Documentation */}
-        <button
-          className="client-icon-btn"
-          title="Security Guide & SOC Help"
-          aria-label="Help and Documentation"
-          onClick={() => {}}
-        >
-          <HelpCircle size={16} />
         </button>
 
         {/* Refresh Button */}

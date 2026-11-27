@@ -14,7 +14,7 @@
  * - Platform Activity Stream & Audit Logs link
  */
 
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   Building2,
@@ -38,6 +38,8 @@ import {
   ChevronRight,
 } from 'lucide-react';
 import SuperAdminLayout from '../../components/superadmin/SuperAdminLayout';
+import SortableTh from '../../components/common/SortableTh';
+import { useSortableData } from '../../hooks/useSortableData';
 import cyberGlobeImg from '../../assets/images/cyber-globe.png';
 import {
   fetchDashboardMetrics,
@@ -129,17 +131,24 @@ export default function SuperAdminDashboard() {
     loadData();
   }, [loadData]);
 
-  // Client user counts mapping
-  const clientUserMap = {};
+  // Client user totals
   let totalAdminsFromClients = 0;
   let totalAnalystsFromClients = 0;
   clients.forEach((c) => {
-    const admins = c.adminCount || 0;
-    const analysts = c.analystCount || 0;
-    clientUserMap[c.id] = { admins, analysts };
-    totalAdminsFromClients += admins;
-    totalAnalystsFromClients += analysts;
+    totalAdminsFromClients += c.adminCount || 0;
+    totalAnalystsFromClients += c.analystCount || 0;
   });
+
+  // Recent-websites preview with real per-client user counts attached, so every column is sortable
+  const previewWebsites = useMemo(() => {
+    const byId = Object.fromEntries(clients.map((c) => [c.id, c]));
+    return websites.slice(0, 7).map((w) => ({
+      ...w,
+      admins: byId[w.client_id]?.adminCount || 0,
+      analysts: byId[w.client_id]?.analystCount || 0,
+    }));
+  }, [websites, clients]);
+  const { sorted: sortedPreview, sort: previewSort, toggleSort: togglePreviewSort } = useSortableData(previewWebsites);
 
   // Website integration breakdown
   const totalWebs = stats?.totalWebsites ?? websites.length;
@@ -610,14 +619,14 @@ export default function SuperAdminDashboard() {
               <table className="sa-table">
                 <thead>
                   <tr>
-                    <th>Website</th>
-                    <th>Website ID</th>
-                    <th>Client Organization</th>
-                    <th>Status</th>
-                    <th>Integration</th>
-                    <th>Admins</th>
-                    <th>Analysts</th>
-                    <th>Last Event</th>
+                    <SortableTh label="Website" sortKey="name" sort={previewSort} onSort={togglePreviewSort} />
+                    <SortableTh label="Website ID" sortKey="website_id" sort={previewSort} onSort={togglePreviewSort} />
+                    <SortableTh label="Client Organization" sortKey="client_name" sort={previewSort} onSort={togglePreviewSort} />
+                    <SortableTh label="Status" sortKey="status" sort={previewSort} onSort={togglePreviewSort} />
+                    <SortableTh label="Integration" sortKey="integration_status" sort={previewSort} onSort={togglePreviewSort} />
+                    <SortableTh label="Admins" sortKey="admins" sort={previewSort} onSort={togglePreviewSort} />
+                    <SortableTh label="Analysts" sortKey="analysts" sort={previewSort} onSort={togglePreviewSort} />
+                    <SortableTh label="Last Event" sortKey="last_event_at" sort={previewSort} onSort={togglePreviewSort} />
                     <th style={{ textAlign: 'right' }}>Actions</th>
                   </tr>
                 </thead>
@@ -629,8 +638,8 @@ export default function SuperAdminDashboard() {
                       </td>
                     </tr>
                   ) : (
-                    websites.slice(0, 7).map((w) => {
-                      const userCounts = clientUserMap[w.client_id] || { admins: 1, analysts: 1 };
+                    sortedPreview.map((w) => {
+                      const userCounts = { admins: w.admins, analysts: w.analysts };
                       return (
                         <tr key={w.id || w.website_id}>
                           <td>

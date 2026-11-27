@@ -13,8 +13,6 @@ export default function ClientLayout({
   websites = [],
   selectedWebsite = 'ALL',
   onWebsiteChange,
-  searchQuery = '',
-  onSearchChange,
 }) {
   const [collapsed, setCollapsed] = useState(() => {
     try { return localStorage.getItem('client_sidebar_collapsed') === 'true'; }
@@ -77,8 +75,6 @@ export default function ClientLayout({
           websites={websites}
           selectedWebsite={selectedWebsite}
           onWebsiteChange={onWebsiteChange}
-          searchQuery={searchQuery}
-          onSearchChange={onSearchChange}
         />
         <main className="sa-main-content client-main-content" role="main">
           {children}

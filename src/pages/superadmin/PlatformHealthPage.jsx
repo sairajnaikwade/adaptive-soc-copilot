@@ -11,6 +11,10 @@ import {
   CheckCircle, AlertTriangle, XCircle, RefreshCw, Cpu, Clock,
 } from 'lucide-react';
 import SuperAdminLayout from '../../components/superadmin/SuperAdminLayout';
+import SortableTh from '../../components/common/SortableTh';
+import { useSortableData } from '../../hooks/useSortableData';
+
+const TABLE_SORT_ACCESSORS = {};
 
 const SERVICES_INITIAL = [
   { id: 'api',   name: 'API Server',           icon: Server,   status: 'Operational', responseMs: 12,  version: '1.4.2', lastChecked: new Date() },
@@ -107,6 +111,7 @@ export default function PlatformHealthPage() {
     };
   }, []);
 
+  const { sorted: sortedRows, sort: tableSort, toggleSort: toggleTableSort } = useSortableData(services, TABLE_SORT_ACCESSORS);
   const operational  = services.filter(s => s.status === 'Operational').length;
   const degraded     = services.filter(s => s.status === 'Degraded').length;
   const unavailable  = services.filter(s => s.status === 'Unavailable').length;
@@ -180,14 +185,14 @@ export default function PlatformHealthPage() {
           <div className="sa-table-wrap" style={{ borderRadius: '0 0 var(--sa-r-card) var(--sa-r-card)' }}>
             <table className="sa-table">
               <thead><tr>
-                <th>Service</th>
-                <th>Status</th>
-                <th>Response Time</th>
-                <th>Version</th>
-                <th>Last Checked</th>
+                <SortableTh label="Service" sortKey="name" sort={tableSort} onSort={toggleTableSort} />
+                <SortableTh label="Status" sortKey="status" sort={tableSort} onSort={toggleTableSort} />
+                <SortableTh label="Response Time" sortKey="responseMs" sort={tableSort} onSort={toggleTableSort} />
+                <SortableTh label="Version" sortKey="version" sort={tableSort} onSort={toggleTableSort} />
+                <SortableTh label="Last Checked" sortKey="lastChecked" sort={tableSort} onSort={toggleTableSort} />
               </tr></thead>
               <tbody>
-                {services.map((s) => {
+                {sortedRows.map((s) => {
                   const Icon = s.icon;
                   const meta = STATUS_META[s.status] || STATUS_META.Operational;
                   return (
