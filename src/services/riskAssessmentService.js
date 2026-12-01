@@ -15,6 +15,13 @@
  * 4. Non-Breaking Resiliency: Operates seamlessly whether ML model is available or in fallback mode.
  */
 
+const {
+  isAcademicIntegrityEventType,
+  isFinancialSecurityEventType,
+  isDocumentSecurityEventType,
+  isBruteForceEventType,
+} = require('./securityEventService');
+
 /**
  * Perform a unified risk assessment combining rule detections, ML analysis, and velocity context.
  *
@@ -37,18 +44,23 @@ function evaluateUnifiedRisk({
   failCount5m = 0,
   distinctIpsTargetingUser = 1,
 }) {
-  const eventType = (recordedEvent.event_type || 'SECURITY_EVENT').toUpperCase();
+  const eventType = (recordedEvent.event_type || recordedEvent.eventType || 'SECURITY_EVENT').toUpperCase();
   const result = (recordedEvent.result || 'SUCCESS').toUpperCase();
   const isFailure = result === 'FAILURE' || eventType.includes('FAIL');
-  const userId = recordedEvent.user_id || 'anonymous';
-  const ipAddress = recordedEvent.ip_address || 'unknown';
+  const userId = recordedEvent.user_id || recordedEvent.userId || 'anonymous';
+  const ipAddress = recordedEvent.ip_address || recordedEvent.ipAddress || 'unknown';
   const endpoint = recordedEvent.endpoint || '/api/auth/login';
 
   // 1. Determine Highest Rule Severity & Base Weight
+  const isAcademic = isAcademicIntegrityEventType(eventType);
+  const isFinancial = isFinancialSecurityEventType(eventType);
+  const isDocument = isDocumentSecurityEventType(eventType);
+  const isBruteForce = isBruteForceEventType(eventType);
+
   let highestRuleSeverity = 'LOW';
-  if (triggeredRules.some(r => r.severity === 'CRITICAL')) {
+  if (isAcademic || isFinancial || eventType === 'BRUTE_FORCE_ATTACK_DETECTED' || triggeredRules.some(r => r.severity === 'CRITICAL')) {
     highestRuleSeverity = 'CRITICAL';
-  } else if (triggeredRules.some(r => r.severity === 'HIGH')) {
+  } else if ((isDocument && ['QUESTION_PAPER_ACCESS', 'CONFIDENTIAL_DOCUMENT_ACCESS', 'SUSPICIOUS_BULK_DOWNLOAD', 'UNAUTHORIZED_DOCUMENT_ACCESS'].includes(eventType)) || triggeredRules.some(r => r.severity === 'HIGH')) {
     highestRuleSeverity = 'HIGH';
   } else if (triggeredRules.some(r => r.severity === 'MEDIUM')) {
     highestRuleSeverity = 'MEDIUM';
@@ -57,7 +69,53 @@ function evaluateUnifiedRisk({
   // 2. Compute Risk Score (0 to 100)
   // Reflects potential damage, velocity, and sensitivity
   let baseRisk = 10;
-  if (isFailure) {
+  if (isAcademic) {
+    if (eventType === 'UNAUTHORIZED_EXAM_RESULT_MODIFICATION') {
+      baseRisk = 98;
+    } else if (eventType === 'UNAUTHORIZED_STUDENT_DELETION') {
+      baseRisk = 98;
+    } else if (eventType === 'BULK_MARKS_MODIFICATION') {
+      baseRisk = 96;
+    } else if (eventType === 'UNAUTHORIZED_MARKS_MODIFICATION') {
+      baseRisk = 95;
+    } else if (eventType === 'BULK_ATTENDANCE_MODIFICATION') {
+      baseRisk = 92;
+    } else if (eventType === 'UNAUTHORIZED_ATTENDANCE_MODIFICATION') {
+      baseRisk = 88;
+    } else if (eventType === 'UNAUTHORIZED_STUDENT_RECORD_ACCESS') {
+      baseRisk = 85;
+    } else {
+      baseRisk = 90;
+    }
+  } else if (isFinancial) {
+    if (eventType === 'PAYMENT_TAMPERING') {
+      baseRisk = 96;
+    } else if (eventType === 'FEE_STATUS_TAMPERING') {
+      baseRisk = 94;
+    } else if (eventType === 'UNAUTHORIZED_PAYMENT_AMOUNT_MODIFICATION') {
+      baseRisk = 94;
+    } else if (eventType === 'UNAUTHORIZED_FEE_MODIFICATION') {
+      baseRisk = 90;
+    } else {
+      baseRisk = 92;
+    }
+  } else if (eventType === 'BRUTE_FORCE_ATTACK_DETECTED') {
+    baseRisk = 95;
+  } else if (isDocument) {
+    if (eventType === 'QUESTION_PAPER_ACCESS') {
+      baseRisk = 82;
+    } else if (eventType === 'SUSPICIOUS_BULK_DOWNLOAD') {
+      baseRisk = 80;
+    } else if (eventType === 'CONFIDENTIAL_DOCUMENT_ACCESS') {
+      baseRisk = 78;
+    } else if (eventType === 'UNAUTHORIZED_DOCUMENT_ACCESS') {
+      baseRisk = 75;
+    } else if (eventType === 'DOCUMENT_DOWNLOAD') {
+      baseRisk = 12;
+    } else {
+      baseRisk = 50;
+    }
+  } else if (isFailure) {
     if (highestRuleSeverity === 'CRITICAL' || failCount15m >= 10) {
       baseRisk = 92;
     } else if (highestRuleSeverity === 'HIGH' || failCount15m >= 5) {
@@ -92,12 +150,53 @@ function evaluateUnifiedRisk({
     baseRisk = Math.min(100, Math.round(baseRisk * 0.7 + (mlScore * 100) * 0.3));
   }
 
+  // Financial security violations must strictly sit within calibrated 90–96 risk score band
+  if (isFinancial) {
+    baseRisk = Math.min(96, Math.max(90, baseRisk));
+  }
+
   const riskScore = Math.min(100, Math.max(0, baseRisk));
 
   // 3. Compute Threat Confidence (0 to 100%)
   // Reflects statistical certainty of deliberate malicious attack vs. accidental typo
   let threatConfidence = 8;
-  if (isFailure) {
+  if (isAcademic) {
+    if (eventType === 'UNAUTHORIZED_EXAM_RESULT_MODIFICATION' || eventType === 'UNAUTHORIZED_STUDENT_DELETION') {
+      threatConfidence = 98;
+    } else if (eventType === 'BULK_MARKS_MODIFICATION' || eventType === 'UNAUTHORIZED_MARKS_MODIFICATION') {
+      threatConfidence = 95;
+    } else if (eventType === 'BULK_ATTENDANCE_MODIFICATION' || eventType === 'UNAUTHORIZED_ATTENDANCE_MODIFICATION') {
+      threatConfidence = 90;
+    } else if (eventType === 'UNAUTHORIZED_STUDENT_RECORD_ACCESS') {
+      threatConfidence = 88;
+    } else {
+      threatConfidence = 90;
+    }
+  } else if (isFinancial) {
+    if (eventType === 'PAYMENT_TAMPERING') {
+      threatConfidence = 96;
+    } else if (eventType === 'FEE_STATUS_TAMPERING') {
+      threatConfidence = 95;
+    } else if (eventType === 'UNAUTHORIZED_PAYMENT_AMOUNT_MODIFICATION') {
+      threatConfidence = 94;
+    } else {
+      threatConfidence = 90;
+    }
+  } else if (eventType === 'BRUTE_FORCE_ATTACK_DETECTED') {
+    threatConfidence = 98;
+  } else if (isDocument) {
+    if (eventType === 'QUESTION_PAPER_ACCESS') {
+      threatConfidence = 90;
+    } else if (eventType === 'SUSPICIOUS_BULK_DOWNLOAD') {
+      threatConfidence = 92;
+    } else if (eventType === 'CONFIDENTIAL_DOCUMENT_ACCESS') {
+      threatConfidence = 90;
+    } else if (eventType === 'UNAUTHORIZED_DOCUMENT_ACCESS') {
+      threatConfidence = 85;
+    } else {
+      threatConfidence = 5;
+    }
+  } else if (isFailure) {
     if (highestRuleSeverity === 'CRITICAL' || failCount15m >= 10) {
       threatConfidence = 96;
     } else if (highestRuleSeverity === 'HIGH' || failCount15m >= 5) {
@@ -124,18 +223,24 @@ function evaluateUnifiedRisk({
   // 4. Compute Trust Score (0 to 100)
   // Health baseline of identity/session (100 - riskScore adjusted for successful baseline)
   let trustScore = Math.max(0, Math.min(100, 100 - riskScore));
-  if (!isFailure && failCount15m < 2 && !isMlAnomaly) {
+  if (isAcademic || isFinancial || eventType === 'BRUTE_FORCE_ATTACK_DETECTED') {
+    trustScore = Math.max(2, Math.min(15, 100 - riskScore)); // Severely degraded trust
+  } else if (isDocument && eventType === 'DOCUMENT_DOWNLOAD') {
+    trustScore = 90;
+  } else if (!isFailure && failCount15m < 2 && !isMlAnomaly) {
     trustScore = Math.max(90, trustScore); // Trusted healthy session
   }
 
   // 5. Determine Final Calibrated Severity (LOW, MEDIUM, HIGH, CRITICAL)
   let finalSeverity = 'LOW';
-  if (riskScore >= 85 || highestRuleSeverity === 'CRITICAL') {
+  if (isAcademic || isFinancial || eventType === 'BRUTE_FORCE_ATTACK_DETECTED' || riskScore >= 85 || highestRuleSeverity === 'CRITICAL') {
     finalSeverity = 'CRITICAL';
   } else if (riskScore >= 65 || highestRuleSeverity === 'HIGH') {
     finalSeverity = 'HIGH';
   } else if (riskScore >= 35 || isMlAnomaly || highestRuleSeverity === 'MEDIUM') {
     finalSeverity = 'MEDIUM';
+  } else if (eventType === 'DOCUMENT_DOWNLOAD') {
+    finalSeverity = 'INFO';
   } else {
     finalSeverity = 'LOW';
   }
@@ -144,7 +249,19 @@ function evaluateUnifiedRisk({
   let recommendedResponse = 'CONTINUE_MONITORING';
   let recommendedActionText = 'Standard baseline monitoring active.';
 
-  if (finalSeverity === 'CRITICAL') {
+  if (isAcademic) {
+    recommendedResponse = 'ISOLATE_ACCOUNT_MANUAL_REVIEW';
+    recommendedActionText = `Critical Academic Integrity violation detected (${eventType}). Immediate manual triage by Client Admin / Analyst required. Automatic ERP account block countdown is DISABLED.`;
+  } else if (isFinancial) {
+    recommendedResponse = 'ISOLATE_ACCOUNT_MANUAL_REVIEW';
+    recommendedActionText = `Critical Financial & Fee Integrity violation detected (${eventType}). Immediate manual review of payment records required. Automatic ERP account block countdown is DISABLED.`;
+  } else if (eventType === 'BRUTE_FORCE_ATTACK_DETECTED') {
+    recommendedResponse = 'BLOCK_IP';
+    recommendedActionText = `High-frequency brute force attack detected exceeding threshold (>10 attempts/30s). Immediate source IP restriction recommended.`;
+  } else if (isDocument && eventType === 'QUESTION_PAPER_ACCESS') {
+    recommendedResponse = 'ISOLATE_ACCOUNT_MANUAL_REVIEW';
+    recommendedActionText = `Unauthorized examination question paper access attempt detected. Immediate conditional investigation required. Automatic ERP account block or diversion is DISABLED.`;
+  } else if (finalSeverity === 'CRITICAL') {
     if (triggeredRules.some(r => r.ruleId === 'RULE_FAILED_LOGINS_IP_BURST' || r.ruleId === 'RULE_CREDENTIAL_SPRAYING_IP')) {
       recommendedResponse = 'BLOCK_IP';
       recommendedActionText = `Recommend immediate source IP block (${ipAddress}) to mitigate active brute force burst.`;
@@ -173,8 +290,61 @@ function evaluateUnifiedRisk({
       : 'Elevated activity detected. Continue monitoring event timeline for further escalation.';
   }
 
+  const isGenuineShap = Boolean(mlAnalysis?.is_genuine_shap);
+  const explanationType = isGenuineShap ? 'GENUINE_SHAP' : 'HEURISTIC_FEATURE_ATTRIBUTION';
+
   // 7. Structured Factor Attribution
-  const explainabilityFactors = [
+  const explainabilityFactors = [];
+
+  if (isAcademic) {
+    explainabilityFactors.push({
+      factor: 'Academic Records Integrity Policy',
+      value: eventType,
+      impact: 'CRITICAL',
+      weight: 0.98,
+      description: `Confirmed unauthorized academic operation '${eventType}' on protected student/curriculum records. Requires human analyst investigation.`,
+      is_genuine_shap: false,
+      explanation_type: 'DETERMINISTIC_POLICY_EVALUATION',
+    });
+  }
+
+  if (isFinancial) {
+    explainabilityFactors.push({
+      factor: 'Financial & Payment Integrity Policy',
+      value: eventType,
+      impact: 'CRITICAL',
+      weight: 0.96,
+      description: `Unauthorized financial fee/payment manipulation '${eventType}' detected. Automatic countdown disabled; manual audit required.`,
+      is_genuine_shap: false,
+      explanation_type: 'DETERMINISTIC_POLICY_EVALUATION',
+    });
+  }
+
+  if (eventType === 'BRUTE_FORCE_ATTACK_DETECTED') {
+    explainabilityFactors.push({
+      factor: 'Rolling Brute-Force Threshold (>10 fails / 30s)',
+      value: 'BRUTE_FORCE_BURST',
+      impact: 'CRITICAL',
+      weight: 0.98,
+      description: `Rate of failed authentications exceeded 10 attempts in 30 seconds. Confirms automated dictionary or brute-force tool.`,
+      is_genuine_shap: false,
+      explanation_type: 'DETERMINISTIC_POLICY_EVALUATION',
+    });
+  }
+
+  if (isDocument) {
+    explainabilityFactors.push({
+      factor: 'Document & Exam Security Policy',
+      value: eventType,
+      impact: 'HIGH',
+      weight: 0.85,
+      description: `Document download or access monitoring detected '${eventType}' event.`,
+      is_genuine_shap: false,
+      explanation_type: 'DETERMINISTIC_POLICY_EVALUATION',
+    });
+  }
+
+  explainabilityFactors.push(
     {
       factor: 'Authentication Outcome & Velocity',
       value: isFailure ? `${failCount15m} failures in 15m (${failCount5m} in 5m)` : 'Successful authentication',
@@ -183,6 +353,8 @@ function evaluateUnifiedRisk({
       description: isFailure
         ? `Event generated authentication failure. Total failures observed from entity: ${failCount15m} in 15 minutes.`
         : `Normal authentication event with baseline credentials.`,
+      is_genuine_shap: false,
+      explanation_type: 'HEURISTIC_FEATURE_ATTRIBUTION',
     },
     {
       factor: 'Deterministic Rule Engine',
@@ -192,6 +364,8 @@ function evaluateUnifiedRisk({
       description: triggeredRules.length > 0
         ? `Deterministic threshold match: ${triggeredRules.map(r => r.description).join(' ')}`
         : 'All windowed failure frequencies remain within authorized baseline thresholds.',
+      is_genuine_shap: false,
+      explanation_type: 'HEURISTIC_FEATURE_ATTRIBUTION',
     },
     {
       factor: `AI/ML Isolation Forest (${mlAnalysis?.model_name || 'v1.0'})`,
@@ -199,8 +373,11 @@ function evaluateUnifiedRisk({
       impact: isMlAnomaly ? (mlScore >= 0.8 ? 'HIGH' : 'MEDIUM') : 'LOW',
       weight: parseFloat(mlScore.toFixed(2)),
       description: isMlAnomaly
-        ? `scikit-learn Isolation Forest flagged feature vector as statistical anomaly (${mlAnalysis?.feature_contributions?.map(c => c.factor).join(', ') || 'deviant velocity'}).`
+        ? `Isolation Forest flagged feature vector as statistical anomaly (${mlAnalysis?.feature_contributions?.map(c => c.factor).join(', ') || 'deviant velocity'}). Attribution: ${isGenuineShap ? 'Genuine TreeExplainer SHAP' : 'Calibrated Heuristic Attribution'}.`
         : `Feature vector conforms to baseline normal multidimensional distribution.`,
+      is_genuine_shap: isGenuineShap,
+      explanation_type: explanationType,
+      contributions: mlAnalysis?.feature_contributions || [],
     },
     {
       factor: 'Endpoint Sensitivity & Privilege',
@@ -210,8 +387,10 @@ function evaluateUnifiedRisk({
       description: endpoint.includes('admin')
         ? 'High-privilege administrative endpoint targeted.'
         : 'Standard application authentication endpoint.',
-    },
-  ];
+      is_genuine_shap: false,
+      explanation_type: 'HEURISTIC_FEATURE_ATTRIBUTION',
+    }
+  );
 
   return {
     riskScore,
@@ -221,6 +400,8 @@ function evaluateUnifiedRisk({
     recommendedResponse,
     recommendedActionText,
     explainabilityFactors,
+    explanationType,
+    isGenuineShap,
     triggeredRules,
     mlAnalysis,
     assessmentTimestamp: new Date().toISOString(),

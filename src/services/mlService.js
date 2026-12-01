@@ -220,13 +220,15 @@ function getFallbackPrediction(featurePayload, reason = 'Fallback mode') {
 
   return {
     success: true,
-    model_name: 'IsolationForest-v1.0 (Embedded Calibrator)',
+    model_name: 'IsolationForest-v1.0 (Calibrated Feature Engine)',
     decision: isAnomaly ? 'ANOMALOUS' : 'NORMAL',
     is_anomaly: isAnomaly,
     anomaly_score: parseFloat(score.toFixed(4)),
     raw_decision_score: parseFloat((0.2 - score * 0.4).toFixed(4)),
     feature_summary: featurePayload,
     feature_contributions: contributions,
+    explanation_type: 'HEURISTIC_FEATURE_ATTRIBUTION',
+    is_genuine_shap: false,
     inference_time_ms: 1.2,
     fallback_mode: true,
     fallback_reason: reason,

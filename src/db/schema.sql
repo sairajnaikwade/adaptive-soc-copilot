@@ -64,6 +64,8 @@ CREATE TABLE IF NOT EXISTS websites (
   api_key_hash            TEXT,
   api_key_prefix          VARCHAR(30),
   secret_key_hash         TEXT,
+  response_url            VARCHAR(2048),
+  response_secret         TEXT,
   last_event_at           TIMESTAMPTZ,
   credentials_created_at  TIMESTAMPTZ,
   credentials_revoked_at  TIMESTAMPTZ,
@@ -133,7 +135,7 @@ CREATE TABLE IF NOT EXISTS security_events (
   method          VARCHAR(20),
   result          VARCHAR(50)  NOT NULL DEFAULT 'UNKNOWN',
   severity        VARCHAR(20)  NOT NULL DEFAULT 'LOW'
-                    CHECK (severity IN ('LOW', 'MEDIUM', 'HIGH', 'CRITICAL')),
+                    CHECK (severity IN ('INFO', 'LOW', 'MEDIUM', 'HIGH', 'CRITICAL')),
   status          VARCHAR(30)  NOT NULL DEFAULT 'NEW'
                     CHECK (status IN ('NEW', 'INVESTIGATING', 'FLAGGED', 'ESCALATED', 'RESOLVED', 'FALSE_POSITIVE')),
   ip_address      VARCHAR(45),
@@ -237,31 +239,47 @@ CREATE INDEX IF NOT EXISTS idx_blocked_entities_active  ON blocked_entities(is_a
 CREATE INDEX IF NOT EXISTS idx_blocked_entities_expires ON blocked_entities(expires_at);
 
 -- ---------------------------------------------------------------------------
--- 11. Incidents (Formal security cases)
+-- 11. Incidents (Formal security cases & Critical Response workflow)
 -- ---------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS incidents (
-  id                UUID         PRIMARY KEY DEFAULT gen_random_uuid(),
-  incident_id       VARCHAR(50)  NOT NULL,
-  client_id         UUID         NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
-  website_id        VARCHAR(50)  NOT NULL,
-  title             VARCHAR(255) NOT NULL,
-  description       TEXT,
-  severity          VARCHAR(20)  NOT NULL DEFAULT 'HIGH' CHECK (severity IN ('LOW', 'MEDIUM', 'HIGH', 'CRITICAL')),
-  status            VARCHAR(30)  NOT NULL DEFAULT 'OPEN' CHECK (status IN ('OPEN', 'INVESTIGATING', 'CONTAINED', 'RESOLVED', 'FALSE_POSITIVE')),
-  risk_score        INTEGER      DEFAULT 75,
-  threat_confidence INTEGER      DEFAULT 80,
-  target_user       VARCHAR(255),
-  source_ip         VARCHAR(45),
-  event_ids         TEXT[]       DEFAULT '{}',
-  alert_refs        TEXT[]       DEFAULT '{}',
-  flag_ids          UUID[]       DEFAULT '{}',
-  assigned_to       UUID         REFERENCES users(id) ON DELETE SET NULL,
-  resolved_by       UUID         REFERENCES users(id) ON DELETE SET NULL,
-  resolved_at       TIMESTAMPTZ,
-  resolution_notes  TEXT,
-  admin_decision    VARCHAR(100),
-  created_at        TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
-  updated_at        TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+  id                        UUID         PRIMARY KEY DEFAULT gen_random_uuid(),
+  incident_id               VARCHAR(50)  NOT NULL,
+  client_id                 UUID         NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+  website_id                VARCHAR(50)  NOT NULL,
+  title                     VARCHAR(255) NOT NULL,
+  description               TEXT,
+  severity                  VARCHAR(20)  NOT NULL DEFAULT 'HIGH' CHECK (severity IN ('INFO', 'LOW', 'MEDIUM', 'HIGH', 'CRITICAL')),
+  status                    VARCHAR(30)  NOT NULL DEFAULT 'OPEN' CHECK (status IN (
+                              'OPEN', 'INVESTIGATING', 'CONTAINED', 'RESOLVED', 'FALSE_POSITIVE',
+                              'PENDING_ACKNOWLEDGEMENT', 'ACKNOWLEDGED', 'AUTO_BLOCKED', 'MANUALLY_BLOCKED', 'BLOCK_FAILED', 'BLOCKED'
+                            )),
+  risk_score                INTEGER      DEFAULT 75,
+  threat_confidence         INTEGER      DEFAULT 80,
+  target_user               VARCHAR(255),
+  external_user_id          VARCHAR(255),
+  source_ip                 VARCHAR(45),
+  event_ids                 TEXT[]       DEFAULT '{}',
+  alert_refs                TEXT[]       DEFAULT '{}',
+  flag_ids                  UUID[]       DEFAULT '{}',
+  assigned_to               UUID         REFERENCES users(id) ON DELETE SET NULL,
+  assigned_admin_id         UUID         REFERENCES users(id) ON DELETE SET NULL,
+  assigned_analyst_id       UUID         REFERENCES users(id) ON DELETE SET NULL,
+  detected_at               TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+  acknowledgement_deadline  TIMESTAMPTZ,
+  acknowledged_at           TIMESTAMPTZ,
+  acknowledged_by           UUID         REFERENCES users(id) ON DELETE SET NULL,
+  auto_block_triggered      BOOLEAN      NOT NULL DEFAULT FALSE,
+  response_type             VARCHAR(50)  DEFAULT 'NONE',
+  response_status           VARCHAR(50)  DEFAULT 'NONE',
+  erp_response              JSONB        DEFAULT '{}'::jsonb,
+  notification_state        JSONB        DEFAULT '{}'::jsonb,
+  evidence                  JSONB        DEFAULT '{}'::jsonb,
+  resolved_by               UUID         REFERENCES users(id) ON DELETE SET NULL,
+  resolved_at               TIMESTAMPTZ,
+  resolution_notes          TEXT,
+  admin_decision            VARCHAR(100),
+  created_at                TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+  updated_at                TIMESTAMPTZ  NOT NULL DEFAULT NOW()
 );
 
 CREATE INDEX IF NOT EXISTS idx_incidents_client_id  ON incidents(client_id);
@@ -269,3 +287,38 @@ CREATE INDEX IF NOT EXISTS idx_incidents_website_id ON incidents(website_id);
 CREATE INDEX IF NOT EXISTS idx_incidents_status     ON incidents(status);
 CREATE INDEX IF NOT EXISTS idx_incidents_severity   ON incidents(severity);
 CREATE INDEX IF NOT EXISTS idx_incidents_created_at ON incidents(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_incidents_deadline   ON incidents(acknowledgement_deadline) WHERE status = 'PENDING_ACKNOWLEDGEMENT';
+CREATE INDEX IF NOT EXISTS idx_incidents_user       ON incidents(external_user_id);
+
+-- ---------------------------------------------------------------------------
+-- 12. Incident Responses (Audit trail of ERP block/unblock actions)
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS incident_responses (
+  id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  response_id         VARCHAR(100) UNIQUE NOT NULL,
+  incident_id         UUID NOT NULL REFERENCES incidents(id) ON DELETE CASCADE,
+  client_id           UUID NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+  website_id          VARCHAR(50) NOT NULL,
+  external_user_id    VARCHAR(255) NOT NULL,
+  action              VARCHAR(50) NOT NULL, -- 'BLOCK_USER', 'UNBLOCK_USER'
+  response_type       VARCHAR(50) NOT NULL, -- 'AUTOMATIC', 'MANUAL'
+  initiated_by        UUID REFERENCES users(id) ON DELETE SET NULL,
+  reason              TEXT NOT NULL,
+  severity            VARCHAR(20) NOT NULL DEFAULT 'CRITICAL',
+  issued_at           TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  expires_at          TIMESTAMPTZ,
+  status              VARCHAR(50) NOT NULL DEFAULT 'PENDING', -- 'PENDING', 'SENT', 'SUCCESS', 'FAILED', 'RETRYING'
+  attempt_count       INTEGER NOT NULL DEFAULT 0,
+  last_attempt_at     TIMESTAMPTZ,
+  erp_status_code     INTEGER,
+  erp_acknowledgement JSONB,
+  error_details       TEXT,
+  created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_inc_resp_incident_id ON incident_responses(incident_id);
+CREATE INDEX IF NOT EXISTS idx_inc_resp_client_id   ON incident_responses(client_id);
+CREATE INDEX IF NOT EXISTS idx_inc_resp_status      ON incident_responses(status);
+CREATE INDEX IF NOT EXISTS idx_inc_resp_user        ON incident_responses(external_user_id);
+CREATE INDEX IF NOT EXISTS idx_inc_resp_created_at  ON incident_responses(created_at DESC);

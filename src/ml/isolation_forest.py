@@ -207,10 +207,41 @@ def extract_features(payload):
     return vector, feature_dict
 
 
+def compute_shap_explanations(model, X_vector, feature_dict):
+    """
+    Attempt genuine SHAP TreeExplainer calculation if the 'shap' package is available.
+    Returns (contributions, is_genuine_shap, explanation_type).
+    """
+    try:
+        import shap
+        explainer = shap.TreeExplainer(model)
+        shap_values = explainer.shap_values(X_vector)
+        vals = shap_values[0] if hasattr(shap_values, '__len__') and len(shap_values.shape) > 1 else shap_values
+        contributions = []
+        for i, name in enumerate(FEATURE_NAMES):
+            sv = float(vals[i])
+            if abs(sv) > 0.005:
+                contributions.append({
+                    'factor': name.replace('_', ' ').title(),
+                    'feature_name': name,
+                    'shap_value': round(sv, 4),
+                    'weight': round(abs(sv), 4),
+                    'impact': 'CRITICAL' if abs(sv) > 0.20 else ('HIGH' if abs(sv) > 0.10 else ('MEDIUM' if abs(sv) > 0.03 else 'LOW')),
+                    'value': str(feature_dict.get(name, 0)),
+                    'description': f"Genuine SHAP contribution of {name}: {sv:+.4f} towards anomaly boundary.",
+                    'is_genuine_shap': True,
+                    'explanation_type': 'GENUINE_SHAP',
+                })
+        contributions.sort(key=lambda c: abs(c.get('shap_value', 0)), reverse=True)
+        return contributions, True, "GENUINE_SHAP"
+    except Exception:
+        return None, False, "HEURISTIC_FEATURE_ATTRIBUTION"
+
+
 def compute_feature_contributions(feature_dict, is_anomaly, anomaly_score):
     """
-    Generate human-readable explainability factor summaries.
-    Identifies which specific behavioural indicators deviated from baseline.
+    Generate calibrated heuristic feature contribution summaries.
+    Clearly identifies output as heuristic deviation attribution, NOT genuine SHAP values.
     """
     contributions = []
     
@@ -223,71 +254,95 @@ def compute_feature_contributions(feature_dict, is_anomaly, anomaly_score):
     if failed_ip >= 5:
         contributions.append({
             'factor': 'High Failed Login Velocity (Source IP)',
+            'feature_name': 'failed_logins_ip_5m',
             'value': f"{int(failed_ip)} failures in 5m",
             'impact': 'CRITICAL' if failed_ip >= 10 else 'HIGH',
             'weight': 0.92 if failed_ip >= 10 else 0.84,
-            'description': f"Source IP generated {int(failed_ip)} authentication failures in a rolling 5-minute window (baseline expectation: < 2)."
+            'description': f"Source IP generated {int(failed_ip)} authentication failures in rolling 5m window (baseline expectation: < 2).",
+            'is_genuine_shap': False,
+            'explanation_type': 'HEURISTIC_FEATURE_ATTRIBUTION',
         })
     elif failed_ip >= 3:
         contributions.append({
             'factor': 'Elevated Failed Logins (Source IP)',
+            'feature_name': 'failed_logins_ip_5m',
             'value': f"{int(failed_ip)} failures in 5m",
             'impact': 'MEDIUM',
             'weight': 0.65,
-            'description': f"Source IP generated {int(failed_ip)} failures in 5 minutes."
+            'description': f"Source IP generated {int(failed_ip)} failures in 5 minutes.",
+            'is_genuine_shap': False,
+            'explanation_type': 'HEURISTIC_FEATURE_ATTRIBUTION',
         })
         
     if failed_acc >= 5:
         contributions.append({
             'factor': 'Account Brute Force Target',
+            'feature_name': 'failed_logins_account_5m',
             'value': f"{int(failed_acc)} failures on account",
             'impact': 'HIGH',
             'weight': 0.88,
-            'description': f"Account targeted with {int(failed_acc)} repeated login failures in 5 minutes."
+            'description': f"Account targeted with {int(failed_acc)} repeated login failures in 5 minutes.",
+            'is_genuine_shap': False,
+            'explanation_type': 'HEURISTIC_FEATURE_ATTRIBUTION',
         })
         
     if distinct_acc >= 3:
         contributions.append({
             'factor': 'Multi-Account Credential Spraying Pattern',
+            'feature_name': 'distinct_accounts_ip_5m',
             'value': f"{int(distinct_acc)} distinct accounts targeted",
             'impact': 'HIGH',
             'weight': 0.86,
-            'description': f"Single source IP attempted authentication across {int(distinct_acc)} different user accounts."
+            'description': f"Single source IP attempted authentication across {int(distinct_acc)} different user accounts.",
+            'is_genuine_shap': False,
+            'explanation_type': 'HEURISTIC_FEATURE_ATTRIBUTION',
         })
     elif distinct_acc == 2 and failed_ip >= 3:
         contributions.append({
             'factor': 'Multiple Account Targeting',
+            'feature_name': 'distinct_accounts_ip_5m',
             'value': "2 distinct accounts",
             'impact': 'MEDIUM',
             'weight': 0.58,
-            'description': "Source IP targeted 2 different accounts during failed attempts."
+            'description': "Source IP targeted 2 different accounts during failed attempts.",
+            'is_genuine_shap': False,
+            'explanation_type': 'HEURISTIC_FEATURE_ATTRIBUTION',
         })
         
     if ratio >= 0.75 and total_req >= 4:
         contributions.append({
             'factor': 'Abnormal Failure Ratio',
+            'feature_name': 'failure_ratio_ip_5m',
             'value': f"{int(ratio * 100)}% failure rate",
             'impact': 'HIGH' if ratio >= 0.9 else 'MEDIUM',
             'weight': 0.78,
-            'description': f"{int(ratio * 100)}% of total requests from this IP resulted in authentication failures."
+            'description': f"{int(ratio * 100)}% of total requests from this IP resulted in authentication failures.",
+            'is_genuine_shap': False,
+            'explanation_type': 'HEURISTIC_FEATURE_ATTRIBUTION',
         })
         
     if total_req >= 20:
         contributions.append({
             'factor': 'High Request Velocity Burst',
+            'feature_name': 'total_requests_ip_5m',
             'value': f"{int(total_req)} requests in 5m",
             'impact': 'MEDIUM',
             'weight': 0.62,
-            'description': f"Unusual burst frequency of {int(total_req)} requests from source IP."
+            'description': f"Unusual burst frequency of {int(total_req)} requests from source IP.",
+            'is_genuine_shap': False,
+            'explanation_type': 'HEURISTIC_FEATURE_ATTRIBUTION',
         })
         
     if not contributions and not is_anomaly:
         contributions.append({
             'factor': 'Baseline Normal Activity',
+            'feature_name': 'baseline',
             'value': 'Within normal bounds',
             'impact': 'LOW',
             'weight': 0.10,
-            'description': 'Authentication request frequency and failure rates conform to standard baseline patterns.'
+            'description': 'Authentication request frequency and failure rates conform to standard baseline patterns.',
+            'is_genuine_shap': False,
+            'explanation_type': 'HEURISTIC_FEATURE_ATTRIBUTION',
         })
         
     return contributions
@@ -319,8 +374,14 @@ def run_inference(payload):
     is_anomaly = (raw_pred == -1) or (anomaly_score >= 0.65)
     decision = "ANOMALOUS" if is_anomaly else "NORMAL"
     
-    # 5. Explainability factors
-    contributions = compute_feature_contributions(feature_dict, is_anomaly, anomaly_score)
+    # 5. Explainability factors: Attempt genuine SHAP first, otherwise fallback to explicit heuristic attribution
+    shap_factors, is_genuine_shap, explanation_type = compute_shap_explanations(model, X_vector, feature_dict)
+    if is_genuine_shap and shap_factors:
+        contributions = shap_factors
+    else:
+        contributions = compute_feature_contributions(feature_dict, is_anomaly, anomaly_score)
+        is_genuine_shap = False
+        explanation_type = "HEURISTIC_FEATURE_ATTRIBUTION"
     
     inference_time_ms = round((time.time() - start_time) * 1000, 2)
     
@@ -333,6 +394,8 @@ def run_inference(payload):
         'raw_decision_score': round(raw_decision, 4),
         'feature_summary': feature_dict,
         'feature_contributions': contributions,
+        'explanation_type': explanation_type,
+        'is_genuine_shap': is_genuine_shap,
         'inference_time_ms': inference_time_ms,
         'timestamp': payload.get('timestamp') or time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
     }

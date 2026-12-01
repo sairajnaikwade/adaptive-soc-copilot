@@ -89,6 +89,8 @@ app.use(globalLimiter);
 // Health check — isolated from dashboard/client rate limiting
 // ---------------------------------------------------------------------------
 const { getRealtimeHealth } = require('./services/realtimeService');
+const { initCriticalIncidentWorker, stopCriticalIncidentWorker } = require('./services/criticalIncidentService');
+const { guardPort } = require('./utils/portGuard');
 
 app.get('/api/health', async (req, res) => {
   try {
@@ -109,8 +111,6 @@ app.get('/api/health', async (req, res) => {
     });
   }
 });
-
-// ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
 // Routes
@@ -145,29 +145,107 @@ app.use((err, req, res, _next) => {
 });
 
 // ---------------------------------------------------------------------------
-// Start
+// Server lifecycle management
 // ---------------------------------------------------------------------------
-app.listen(PORT, () => {
-  if (isDemoOtpEnabled()) {
-    console.warn('\n  ⚠  DEMO_MODE is ON — every OTP is the fixed demo code. Do not use with real users.');
-  }
-  console.log('\n══════════════════════════════════════════════');
-  console.log('  SOC CoPilot Authentication Server');
-  console.log(`  Port    : ${PORT}`);
-  console.log(`  Env     : ${process.env.NODE_ENV || 'development'}`);
-  console.log(`  Frontend: ${process.env.FRONTEND_URL || 'http://localhost:5173'}`);
-  console.log('══════════════════════════════════════════════\n');
-  console.log('  Endpoints:');
-  console.log('    GET  /api/health');
-  console.log('    POST /api/auth/login');
-  console.log('    POST /api/auth/verify-otp');
-  console.log('    POST /api/auth/resend-otp');
-  console.log('    POST /api/auth/logout');
-  console.log('    POST /api/auth/forgot-password');
-  console.log('    POST /api/auth/reset-password');
-  console.log('\n  Setup (first time):');
-  console.log('    node src/db/migrate.js   ← create tables');
-  console.log('    node src/db/seed.js      ← create dev accounts\n');
-});
+let server = null;
 
-module.exports = app;
+function startServer(port = PORT) {
+  server = app.listen(port, () => {
+    if (isDemoOtpEnabled()) {
+      console.warn('\n  ⚠  DEMO_MODE is ON — every OTP is the fixed demo code. Do not use with real users.');
+    }
+    // Initialize persistent critical incident 60-second countdown worker & recovery
+    try {
+      initCriticalIncidentWorker();
+    } catch (err) {
+      console.warn('[Server] Critical incident worker initialization warning:', err.message);
+    }
+    console.log('\n══════════════════════════════════════════════');
+    console.log('  SOC CoPilot Authentication Server');
+    console.log(`  Port    : ${port}`);
+    console.log(`  Env     : ${process.env.NODE_ENV || 'development'}`);
+    console.log(`  Frontend: ${process.env.FRONTEND_URL || 'http://localhost:5173'}`);
+    console.log('══════════════════════════════════════════════\n');
+    console.log('  Endpoints:');
+    console.log('    GET  /api/health');
+    console.log('    POST /api/auth/login');
+    console.log('    POST /api/auth/verify-otp');
+    console.log('    POST /api/auth/resend-otp');
+    console.log('    POST /api/auth/logout');
+    console.log('    POST /api/auth/forgot-password');
+    console.log('    POST /api/auth/reset-password\n');
+  });
+
+  server.on('error', (err) => {
+    if (err.code === 'EADDRINUSE') {
+      console.error(`[Server] ❌ Port ${port} is already in use by another process. Please stop existing instances on port ${port} before starting.`);
+    } else {
+      console.error(`[Server] ❌ Server startup error: ${err.message}`);
+    }
+    process.exit(1);
+  });
+
+  return server;
+}
+
+function gracefulShutdown(signal) {
+  console.log(`\n[Server] ${signal} signal received. Closing HTTP server and database pool...`);
+  stopCriticalIncidentWorker();
+  if (server) {
+    server.close(async () => {
+      console.log('[Server] HTTP server closed.');
+      try {
+        await pool.end();
+        console.log('[Server] Database pool closed.');
+      } catch (poolErr) {
+        console.warn('[Server] Notice closing pool:', poolErr.message);
+      }
+      process.exit(0);
+    });
+  } else {
+    process.exit(0);
+  }
+}
+
+process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+
+// Standalone execution entrypoint with portGuard protection
+if (require.main === module) {
+  (async () => {
+    // 1. Fail closed in production only if DATABASE_URL configuration itself is missing
+    if (process.env.NODE_ENV === 'production' && !process.env.DATABASE_URL) {
+      console.error('[Server] ❌ FATAL: DATABASE_URL is required in production.');
+      process.exit(1);
+    }
+
+    // Probe database connectivity on startup without blocking HTTP startup so /api/health
+    // remains reachable and accurately reports HTTP 503 (database: disconnected) if DB is down.
+    try {
+      await pool.query('SELECT 1');
+    } catch (dbErr) {
+      console.error('[Server] ❌ Database connection unavailable during startup:', dbErr.message);
+      console.error('[Server] /api/health will report HTTP 503 (database: disconnected) until PostgreSQL is reachable.');
+    }
+
+    // 2. Guard against port collision and duplicate instances
+    const guardResult = await guardPort(PORT);
+    if (!guardResult.available) {
+      if (guardResult.isSelfHealthy) {
+        console.log(`[Server] ${guardResult.message}`);
+        process.exit(0);
+      } else {
+        console.error(`[Server] ❌ ${guardResult.message}`);
+        process.exit(1);
+      }
+    }
+
+    // 3. Start clean server listener
+    startServer(PORT);
+  })().catch((err) => {
+    console.error('[Server] Fatal startup error:', err);
+    process.exit(1);
+  });
+}
+
+module.exports = { app, startServer };

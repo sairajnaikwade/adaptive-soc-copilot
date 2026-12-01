@@ -23,6 +23,14 @@ const {
 } = require('./realtimeService');
 const { analyzeBehaviorAnomaly } = require('./mlService');
 const { evaluateUnifiedRisk } = require('./riskAssessmentService');
+const { sendIncidentAlertEmail } = require('./emailService');
+const { processCriticalIncidentCreation } = require('./criticalIncidentService');
+const {
+  isAcademicIntegrityEventType,
+  isFinancialSecurityEventType,
+  isDocumentSecurityEventType,
+  isBruteForceEventType,
+} = require('./securityEventService');
 
 // ---------------------------------------------------------------------------
 // Rule Configuration & Thresholds (Environment-configurable with safe defaults)
@@ -43,7 +51,7 @@ const alertBurstMap = new Map();
 /**
  * Clean up expired burst cache entries periodically (every 10 minutes)
  */
-setInterval(() => {
+const cleanupInterval = setInterval(() => {
   const now = Date.now();
   const maxLifetimeMs = 60 * 60 * 1000; // 1 hour
   for (const [key, entry] of alertBurstMap.entries()) {
@@ -52,6 +60,7 @@ setInterval(() => {
     }
   }
 }, 10 * 60 * 1000);
+if (cleanupInterval.unref) cleanupInterval.unref();
 
 /**
  * Send critical incident notification to client administrators
@@ -65,8 +74,17 @@ async function notifyClientAdminsOfCriticalIncident({ clientId, websiteName, eve
 
     if (adminRes.rows.length === 0) return;
 
-    const admin = adminRes.rows[0];
-    console.log(`[Threat Engine] 🚨 CRITICAL Security Incident detected for tenant ${clientId} (${websiteName}). Notifying Admin: ${admin.email}`);
+    for (const admin of adminRes.rows) {
+      console.log(`[Threat Engine] 🚨 CRITICAL Security Incident detected for tenant ${clientId} (${websiteName}). Notifying Admin: ${admin.email}`);
+      await sendIncidentAlertEmail({
+        to: admin.email,
+        userName: admin.name,
+        websiteName,
+        severity,
+        eventType,
+        details,
+      });
+    }
   } catch (err) {
     console.warn('[Threat Engine] Failed to dispatch admin alert email:', err.message);
   }
@@ -93,15 +111,541 @@ async function notifyClientAdminsOfCriticalIncident({ clientId, websiteName, eve
  * @param {string} params.eventId
  * @returns {Promise<Array<object>>} List of triggered detection rules with evidence
  */
-async function evaluateDetectionRules({ clientId, websiteId, websiteName, userId, ipAddress, eventType, result, eventId }) {
+async function evaluateDetectionRules({ clientId, websiteId, websiteName, userId, ipAddress, eventType, result, eventId, metadata = {}, endpoint = null, method = null }) {
   const triggeredRules = [];
   const hasIp = ipAddress && ipAddress !== 'unknown' && ipAddress !== 'Not captured' && ipAddress !== 'null';
   const hasUser = userId && userId !== 'anonymous' && userId !== '--' && userId !== 'null' && String(userId).trim().length > 0;
   const isFailure = result === 'FAILURE' || (eventType || '').toUpperCase().includes('FAIL') || (result || '').toUpperCase().includes('FAIL');
+  const normalizedType = (eventType || '').toUpperCase();
 
-  console.log(`[Threat Engine:Detection] 🔍 Evaluating 24/7 Rules | Website: ${websiteName || websiteId} | Target: ${userId || 'N/A'} | Source IP: ${ipAddress || 'N/A'} | Result: ${result || 'UNKNOWN'}`);
+  console.log(`[Threat Engine:Detection] 🔍 Evaluating 24/7 Rules | Website: ${websiteName || websiteId} | Target: ${userId || 'N/A'} | Source IP: ${ipAddress || 'N/A'} | Result: ${result || 'UNKNOWN'} | EventType: ${normalizedType}`);
 
   try {
+    // =========================================================================
+    // Academic Integrity & Data Protection Detection Rules (WEB-003 / SSGM ERP)
+    // =========================================================================
+    let meta = {};
+    if (metadata) {
+      if (typeof metadata === 'string') {
+        try { meta = JSON.parse(metadata); } catch { meta = {}; }
+      } else if (typeof metadata === 'object') {
+        meta = metadata;
+      }
+    }
+
+    if (isAcademicIntegrityEventType(normalizedType)) {
+      const actorObj = meta.actor || { user_id: userId, role: meta.userRole || 'STUDENT' };
+      const actorId = actorObj.user_id || actorObj.email || userId || 'unspecified_actor';
+      const targetObj = meta.target || {};
+      const targetStudent = targetObj.student_id || targetObj.user_id || targetObj.email || meta.target_student || meta.targetStudentId || 'unspecified_student';
+      const changesObj = meta.changes || meta.before_after || {};
+      const recordObj = meta.record || {};
+      const courseOrSubject = meta.subject || meta.subject_id || recordObj.subject_id || recordObj.class_id || meta.class_id || 'academic record';
+      const activeSessionId = meta.active_session_id || meta.session_id || meta.correlated_session_id || actorObj?.session_id || null;
+      if (activeSessionId && !actorObj.session_id) {
+        actorObj.session_id = activeSessionId;
+      }
+
+      // Rule 1: Unauthorized Marks Modification
+      if (normalizedType === 'UNAUTHORIZED_MARKS_MODIFICATION') {
+        const prevVal = changesObj.previous_value !== undefined ? changesObj.previous_value : (changesObj.before !== undefined ? changesObj.before : 'N/A');
+        const newVal = changesObj.new_value !== undefined ? changesObj.new_value : (changesObj.after !== undefined ? changesObj.after : 'N/A');
+        triggeredRules.push({
+          ruleId: 'RULE_UNAUTHORIZED_MARKS_MODIFICATION',
+          ruleName: 'Unauthorized Marks Modification Violation',
+          targetType: 'ACCOUNT',
+          targetKey: actorId,
+          severity: 'CRITICAL',
+          threshold: 1,
+          windowMinutes: 1,
+          description: `Unauthorized marks modification detected: Actor '${actorId}' modified marks for student '${targetStudent}' in '${courseOrSubject}' (before: ${prevVal}, after: ${newVal}) on ${websiteName || websiteId}.`,
+          evidence: {
+            category: 'ACADEMIC_INTEGRITY',
+            eventType: normalizedType,
+            actor: actorObj,
+            target: targetObj,
+            targetStudent,
+            changes: changesObj,
+            record: recordObj,
+            subject: courseOrSubject,
+            endpoint: endpoint || '/api/academic/marks',
+            method: method || 'POST',
+            sourceIp: ipAddress,
+            autoBlockExempt: true,
+            active_session_id: activeSessionId,
+            detectedAt: new Date().toISOString(),
+          },
+          detectedAt: new Date().toISOString(),
+        });
+      }
+
+      // Rule 2: Unauthorized Attendance Modification
+      if (normalizedType === 'UNAUTHORIZED_ATTENDANCE_MODIFICATION') {
+        const prevVal = changesObj.previous_value !== undefined ? changesObj.previous_value : 'N/A';
+        const newVal = changesObj.new_value !== undefined ? changesObj.new_value : 'N/A';
+        triggeredRules.push({
+          ruleId: 'RULE_UNAUTHORIZED_ATTENDANCE_MODIFICATION',
+          ruleName: 'Unauthorized Attendance Modification Violation',
+          targetType: 'ACCOUNT',
+          targetKey: actorId,
+          severity: 'CRITICAL',
+          threshold: 1,
+          windowMinutes: 1,
+          description: `Unauthorized attendance modification detected: Actor '${actorId}' modified attendance status for student '${targetStudent}' in '${courseOrSubject}' (status: ${newVal}) on ${websiteName || websiteId}.`,
+          evidence: {
+            category: 'ACADEMIC_INTEGRITY',
+            eventType: normalizedType,
+            actor: actorObj,
+            target: targetObj,
+            targetStudent,
+            changes: changesObj,
+            record: recordObj,
+            subject: courseOrSubject,
+            endpoint: endpoint || '/api/academic/attendance',
+            method: method || 'POST',
+            sourceIp: ipAddress,
+            autoBlockExempt: true,
+            active_session_id: activeSessionId,
+            detectedAt: new Date().toISOString(),
+          },
+          detectedAt: new Date().toISOString(),
+        });
+      }
+
+      // Rule 3: Bulk Marks Modification
+      if (normalizedType === 'BULK_MARKS_MODIFICATION') {
+        const totalCount = meta.total_records || meta.totalRecords || meta.count || 2;
+        triggeredRules.push({
+          ruleId: 'RULE_BULK_MARKS_MODIFICATION',
+          ruleName: 'Bulk Marks Modification Anomaly',
+          targetType: 'ACCOUNT',
+          targetKey: actorId,
+          severity: 'CRITICAL',
+          threshold: 1,
+          windowMinutes: 1,
+          description: `Bulk marks modification anomaly: Actor '${actorId}' modified marks across ${totalCount} student records for '${courseOrSubject}' on ${websiteName || websiteId}.`,
+          evidence: {
+            category: 'ACADEMIC_INTEGRITY',
+            eventType: normalizedType,
+            actor: actorObj,
+            totalRecords: totalCount,
+            subject: courseOrSubject,
+            record: recordObj,
+            changes: changesObj,
+            endpoint: endpoint || '/api/academic/marks',
+            method: method || 'POST',
+            sourceIp: ipAddress,
+            autoBlockExempt: true,
+            detectedAt: new Date().toISOString(),
+          },
+          detectedAt: new Date().toISOString(),
+        });
+      }
+
+      // Rule 4: Bulk Attendance Modification
+      if (normalizedType === 'BULK_ATTENDANCE_MODIFICATION') {
+        const totalCount = meta.total_records || meta.totalRecords || meta.count || 2;
+        triggeredRules.push({
+          ruleId: 'RULE_BULK_ATTENDANCE_MODIFICATION',
+          ruleName: 'Bulk Attendance Modification Anomaly',
+          targetType: 'ACCOUNT',
+          targetKey: actorId,
+          severity: 'CRITICAL',
+          threshold: 1,
+          windowMinutes: 1,
+          description: `Bulk attendance modification anomaly: Actor '${actorId}' modified attendance across ${totalCount} student records for '${courseOrSubject}' on ${websiteName || websiteId}.`,
+          evidence: {
+            category: 'ACADEMIC_INTEGRITY',
+            eventType: normalizedType,
+            actor: actorObj,
+            totalRecords: totalCount,
+            class_id: meta.class_id,
+            date: meta.date,
+            record: recordObj,
+            changes: changesObj,
+            endpoint: endpoint || '/api/academic/attendance',
+            method: method || 'POST',
+            sourceIp: ipAddress,
+            autoBlockExempt: true,
+            detectedAt: new Date().toISOString(),
+          },
+          detectedAt: new Date().toISOString(),
+        });
+      }
+
+      // Rule 5: Unauthorized Examination Result Modification
+      if (normalizedType === 'UNAUTHORIZED_EXAM_RESULT_MODIFICATION') {
+        const prevVal = changesObj.previous_value !== undefined ? changesObj.previous_value : 'N/A';
+        const newVal = changesObj.new_value !== undefined ? changesObj.new_value : 'N/A';
+        const examId = meta.exam_id || recordObj.exam_id || meta.semester || 'examination record';
+        triggeredRules.push({
+          ruleId: 'RULE_UNAUTHORIZED_EXAM_RESULT_MODIFICATION',
+          ruleName: 'Unauthorized Examination Result Tampering',
+          targetType: 'ACCOUNT',
+          targetKey: actorId,
+          severity: 'CRITICAL',
+          threshold: 1,
+          windowMinutes: 1,
+          description: `Unauthorized exam result modification detected: Actor '${actorId}' altered examination result/GPA for student '${targetStudent}' (${examId}) from ${prevVal} to ${newVal} on ${websiteName || websiteId}.`,
+          evidence: {
+            category: 'ACADEMIC_INTEGRITY',
+            eventType: normalizedType,
+            actor: actorObj,
+            target: targetObj,
+            targetStudent,
+            changes: changesObj,
+            examId,
+            semester: meta.semester,
+            record: recordObj,
+            endpoint: endpoint || '/api/academic/exams',
+            method: method || 'POST',
+            sourceIp: ipAddress,
+            autoBlockExempt: true,
+            detectedAt: new Date().toISOString(),
+          },
+          detectedAt: new Date().toISOString(),
+        });
+      }
+
+      // Rule 6: Unauthorized Student Record Deletion
+      if (normalizedType === 'UNAUTHORIZED_STUDENT_DELETION') {
+        triggeredRules.push({
+          ruleId: 'RULE_UNAUTHORIZED_STUDENT_DELETION',
+          ruleName: 'Unauthorized Student Record Deletion',
+          targetType: 'ACCOUNT',
+          targetKey: actorId,
+          severity: 'CRITICAL',
+          threshold: 1,
+          windowMinutes: 1,
+          description: `Unauthorized student deletion attempt: Actor '${actorId}' executed or attempted destructive deletion of student record '${targetStudent}' on ${websiteName || websiteId}.`,
+          evidence: {
+            category: 'ACADEMIC_INTEGRITY',
+            eventType: normalizedType,
+            actor: actorObj,
+            target: targetObj,
+            targetStudent,
+            action: 'DELETE',
+            endpoint: endpoint || '/api/academic/students',
+            method: method || 'DELETE',
+            sourceIp: ipAddress,
+            autoBlockExempt: true,
+            detectedAt: new Date().toISOString(),
+          },
+          detectedAt: new Date().toISOString(),
+        });
+      }
+
+      // Rule 7: Unauthorized Student Record Access (IDOR)
+      if (normalizedType === 'UNAUTHORIZED_STUDENT_RECORD_ACCESS') {
+        triggeredRules.push({
+          ruleId: 'RULE_UNAUTHORIZED_STUDENT_RECORD_ACCESS',
+          ruleName: 'Unauthorized Student Record Access (IDOR Violation)',
+          targetType: 'ACCOUNT',
+          targetKey: actorId,
+          severity: 'CRITICAL',
+          threshold: 1,
+          windowMinutes: 1,
+          description: `Insecure Direct Object Reference (IDOR) violation: Actor '${actorId}' unauthorizedly accessed personal records of student '${targetStudent}' on ${websiteName || websiteId}.`,
+          evidence: {
+            category: 'ACADEMIC_INTEGRITY',
+            eventType: normalizedType,
+            actor: actorObj,
+            target: targetObj,
+            targetStudent,
+            resource: 'STUDENT_RECORD',
+            endpoint: endpoint || '/api/academic/students',
+            method: method || 'GET',
+            sourceIp: ipAddress,
+            autoBlockExempt: true,
+            detectedAt: new Date().toISOString(),
+          },
+          detectedAt: new Date().toISOString(),
+        });
+      }
+    }
+
+    // =========================================================================
+    // Financial Security & Fee Integrity Rules (WEB-003 / SSGM ERP)
+    // =========================================================================
+    if (isFinancialSecurityEventType(normalizedType)) {
+      const actorObj = meta.actor || { user_id: userId, role: meta.userRole || meta.role || 'STUDENT' };
+      const actorId = actorObj.user_id || actorObj.email || userId || 'unspecified_actor';
+      const actorRole = actorObj.role || meta.userRole || meta.role || 'STUDENT';
+      const targetStudent = meta.student_id || meta.target_student || meta.target?.student_id || meta.target?.user_id || actorId || 'unspecified_student';
+      let feeId = meta.fee_id || meta.fee_record_id;
+      if (!feeId || feeId === 'unspecified_fee') {
+        const feeMatch = (endpoint || '').match(/\/api\/fees\/([a-zA-Z0-9_-]+)/i);
+        feeId = feeMatch && !['stats', 'manage', 'verify', 'all'].includes(feeMatch[1].toLowerCase()) ? feeMatch[1] : 'unspecified_fee';
+      }
+      const prevStatus = meta.previous_status || 'PENDING';
+      const attStatus = meta.attempted_status || 'PAID';
+      const prevAmount = meta.previous_amount !== undefined ? meta.previous_amount : 0;
+      const attAmount = meta.attempted_amount !== undefined ? meta.attempted_amount : (meta.paid_amount !== undefined ? meta.paid_amount : 0);
+      const activeSessionId = meta.active_session_id || meta.session_id || meta.correlated_session_id || actorObj?.session_id || null;
+      if (activeSessionId && !actorObj.session_id) {
+        actorObj.session_id = activeSessionId;
+      }
+
+      if (normalizedType === 'FEE_STATUS_TAMPERING') {
+        triggeredRules.push({
+          ruleId: 'RULE_FEE_STATUS_TAMPERING',
+          ruleName: 'Fee Payment Status Tampering Violation',
+          targetType: 'ACCOUNT',
+          targetKey: actorId,
+          severity: 'CRITICAL',
+          threshold: 1,
+          windowMinutes: 1,
+          description: `Fee payment status tampering detected: Actor '${actorId}' (${actorRole}) attempted unauthorized status override from '${prevStatus}' to '${attStatus}' for student '${targetStudent}' (fee: ${feeId}) on ${websiteName || websiteId}.`,
+          evidence: {
+            category: 'FINANCIAL_INTEGRITY',
+            eventType: normalizedType,
+            actor: actorObj,
+            targetStudent,
+            feeId,
+            previousStatus: prevStatus,
+            attemptedStatus: attStatus,
+            previousAmount: prevAmount,
+            attemptedAmount: attAmount,
+            endpoint: endpoint || '/api/fees',
+            method: method || 'PUT',
+            result: result || meta.security?.result || 'DENIED',
+            sourceIp: ipAddress,
+            autoBlockExempt: true,
+            active_session_id: activeSessionId,
+            detectedAt: new Date().toISOString(),
+          },
+          detectedAt: new Date().toISOString(),
+        });
+      }
+
+      if (normalizedType === 'PAYMENT_TAMPERING') {
+        triggeredRules.push({
+          ruleId: 'RULE_PAYMENT_TAMPERING',
+          ruleName: 'Payment Verification Tampering Anomaly',
+          targetType: 'ACCOUNT',
+          targetKey: actorId,
+          severity: 'CRITICAL',
+          threshold: 1,
+          windowMinutes: 1,
+          description: `Payment verification tampering anomaly: Actor '${actorId}' attempted unauthorized payment gateway verification manipulation for student '${targetStudent}' (fee: ${feeId}) on ${websiteName || websiteId}.`,
+          evidence: {
+            category: 'FINANCIAL_INTEGRITY',
+            eventType: normalizedType,
+            actor: actorObj,
+            targetStudent,
+            feeId,
+            changes: meta.changes,
+            endpoint: endpoint || '/api/fees/verify',
+            method: method || 'POST',
+            sourceIp: ipAddress,
+            autoBlockExempt: true,
+            active_session_id: activeSessionId,
+            detectedAt: new Date().toISOString(),
+          },
+          detectedAt: new Date().toISOString(),
+        });
+      }
+
+      if (normalizedType === 'UNAUTHORIZED_FEE_MODIFICATION') {
+        triggeredRules.push({
+          ruleId: 'RULE_UNAUTHORIZED_FEE_MODIFICATION',
+          ruleName: 'Unauthorized Student Fee Record Modification',
+          targetType: 'ACCOUNT',
+          targetKey: actorId,
+          severity: 'CRITICAL',
+          threshold: 1,
+          windowMinutes: 1,
+          description: `Unauthorized student fee modification: Actor '${actorId}' attempted unauthorized fee modification for student '${targetStudent}' (fee: ${feeId}) on ${websiteName || websiteId}.`,
+          evidence: {
+            category: 'FINANCIAL_INTEGRITY',
+            eventType: normalizedType,
+            actor: actorObj,
+            targetStudent,
+            feeId,
+            previousStatus: prevStatus,
+            attemptedStatus: attStatus,
+            endpoint: endpoint || '/api/fees',
+            method: method || 'PUT',
+            result: result || meta.security?.result || 'DENIED',
+            sourceIp: ipAddress,
+            autoBlockExempt: true,
+            detectedAt: new Date().toISOString(),
+          },
+          detectedAt: new Date().toISOString(),
+        });
+      }
+
+      if (normalizedType === 'UNAUTHORIZED_PAYMENT_AMOUNT_MODIFICATION') {
+        triggeredRules.push({
+          ruleId: 'RULE_UNAUTHORIZED_PAYMENT_AMOUNT_MODIFICATION',
+          ruleName: 'Unauthorized Payment Amount Tampering Violation',
+          targetType: 'ACCOUNT',
+          targetKey: actorId,
+          severity: 'CRITICAL',
+          threshold: 1,
+          windowMinutes: 1,
+          description: `Unauthorized payment amount modification: Actor '${actorId}' attempted to alter paid amount from ${prevAmount} to ${attAmount} for student '${targetStudent}' on ${websiteName || websiteId}.`,
+          evidence: {
+            category: 'FINANCIAL_INTEGRITY',
+            eventType: normalizedType,
+            actor: actorObj,
+            targetStudent,
+            feeId,
+            previousAmount: prevAmount,
+            attemptedAmount: attAmount,
+            endpoint: endpoint || '/api/fees',
+            method: method || 'PUT',
+            result: result || meta.security?.result || 'DENIED',
+            sourceIp: ipAddress,
+            autoBlockExempt: true,
+            detectedAt: new Date().toISOString(),
+          },
+          detectedAt: new Date().toISOString(),
+        });
+      }
+    }
+
+    // =========================================================================
+    // Document Security Monitoring Rules (WEB-003 / SSGM ERP)
+    // =========================================================================
+    if (isDocumentSecurityEventType(normalizedType)) {
+      const actorObj = meta.actor || { user_id: userId, role: meta.userRole || 'STUDENT' };
+      const actorId = actorObj.user_id || actorObj.email || userId || 'unspecified_actor';
+      const docId = meta.document_id || 'unspecified_doc';
+      const docName = meta.document_name || meta.document_category || 'document';
+      const docCat = meta.document_category || meta.category || 'GENERAL';
+
+      if (normalizedType === 'QUESTION_PAPER_ACCESS') {
+        triggeredRules.push({
+          ruleId: 'RULE_QUESTION_PAPER_ACCESS',
+          ruleName: 'Confidential Question Paper Access Violation',
+          targetType: 'ACCOUNT',
+          targetKey: actorId,
+          severity: 'HIGH',
+          threshold: 1,
+          windowMinutes: 1,
+          description: `Confidential exam question paper access attempt detected: Actor '${actorId}' requested examination paper '${docName}' (${docId}) on ${websiteName || websiteId}.`,
+          evidence: {
+            category: 'DOCUMENT_SECURITY',
+            eventType: normalizedType,
+            actor: actorObj,
+            documentId: docId,
+            documentName: docName,
+            category: docCat,
+            endpoint: endpoint || '/api/documents/download',
+            method: method || 'GET',
+            sourceIp: ipAddress,
+            autoBlockExempt: true,
+            detectedAt: new Date().toISOString(),
+          },
+          detectedAt: new Date().toISOString(),
+        });
+      }
+
+      if (normalizedType === 'CONFIDENTIAL_DOCUMENT_ACCESS') {
+        triggeredRules.push({
+          ruleId: 'RULE_CONFIDENTIAL_DOCUMENT_ACCESS',
+          ruleName: 'Confidential Document Access Incident',
+          targetType: 'ACCOUNT',
+          targetKey: actorId,
+          severity: 'HIGH',
+          threshold: 1,
+          windowMinutes: 1,
+          description: `Confidential document access recorded: Actor '${actorId}' accessed restricted document '${docName}' (${docId}) on ${websiteName || websiteId}.`,
+          evidence: {
+            category: 'DOCUMENT_SECURITY',
+            eventType: normalizedType,
+            actor: actorObj,
+            documentId: docId,
+            documentName: docName,
+            category: docCat,
+            endpoint: endpoint || '/api/documents/download',
+            sourceIp: ipAddress,
+            detectedAt: new Date().toISOString(),
+          },
+          detectedAt: new Date().toISOString(),
+        });
+      }
+
+      if (normalizedType === 'SUSPICIOUS_BULK_DOWNLOAD') {
+        const docCount = meta.count || meta.distinct_documents?.length || 3;
+        triggeredRules.push({
+          ruleId: 'RULE_SUSPICIOUS_BULK_DOWNLOAD',
+          ruleName: 'Suspicious High-Velocity Document Download Anomaly',
+          targetType: 'ACCOUNT',
+          targetKey: actorId,
+          severity: 'HIGH',
+          threshold: 3,
+          windowMinutes: 0.25,
+          description: `High-velocity bulk document download anomaly: Actor '${actorId}' downloaded ${docCount} documents within a 15-second window on ${websiteName || websiteId}.`,
+          evidence: {
+            category: 'DOCUMENT_SECURITY',
+            eventType: normalizedType,
+            actor: actorObj,
+            documentCount: docCount,
+            distinctDocuments: meta.distinct_documents || [docId],
+            windowSeconds: meta.window_seconds || 15,
+            sourceIp: ipAddress,
+            detectedAt: new Date().toISOString(),
+          },
+          detectedAt: new Date().toISOString(),
+        });
+      }
+
+      if (normalizedType === 'UNAUTHORIZED_DOCUMENT_ACCESS') {
+        triggeredRules.push({
+          ruleId: 'RULE_UNAUTHORIZED_DOCUMENT_ACCESS',
+          ruleName: 'Unauthorized Document Access Violation',
+          targetType: 'ACCOUNT',
+          targetKey: actorId,
+          severity: 'HIGH',
+          threshold: 1,
+          windowMinutes: 1,
+          description: `Unauthorized document access attempt denied: Actor '${actorId}' lacked permissions to access '${docName}' (${docId}) on ${websiteName || websiteId}.`,
+          evidence: {
+            category: 'DOCUMENT_SECURITY',
+            eventType: normalizedType,
+            actor: actorObj,
+            documentId: docId,
+            documentName: docName,
+            sourceIp: ipAddress,
+            endpoint: endpoint || '/api/documents/download',
+            detectedAt: new Date().toISOString(),
+          },
+          detectedAt: new Date().toISOString(),
+        });
+      }
+    }
+
+    // =========================================================================
+    // Brute-Force Attack Detection Rules (WEB-003 / SSGM ERP)
+    // =========================================================================
+    if (normalizedType === 'BRUTE_FORCE_ATTACK_DETECTED') {
+      const attemptCount = meta.attempt_count || 11;
+      triggeredRules.push({
+        ruleId: 'RULE_BRUTE_FORCE_ATTACK_DETECTED',
+        ruleName: 'High-Frequency Brute-Force Authentication Attack',
+        targetType: hasIp ? 'IP' : 'ACCOUNT',
+        targetKey: ipAddress || userId,
+        severity: 'CRITICAL',
+        threshold: 10,
+        windowMinutes: 0.5,
+        description: `Brute-force attack detected: ${attemptCount} failed login attempts occurred within a rolling 30-second window on ${websiteName || websiteId} from IP ${ipAddress || 'unknown'}.`,
+        evidence: {
+          category: 'BRUTE_FORCE',
+          eventType: normalizedType,
+          sourceIp: ipAddress,
+          targetUser: userId,
+          attemptCount,
+          timeWindowSeconds: meta.window_seconds || 30,
+          threshold: 10,
+          firstTimestamp: meta.first_timestamp || meta.first_attempt_timestamp,
+          lastTimestamp: meta.last_timestamp || meta.last_attempt_timestamp,
+          detectedAt: new Date().toISOString(),
+        },
+        detectedAt: new Date().toISOString(),
+      });
+    }
     // -------------------------------------------------------------------------
     // Rule A (Rule 1): Repeated Login Failures from Source IP (Source-IP Burst)
     // 5 failed logins from the same source IP for the same protected website within rolling 5m window
@@ -252,7 +796,6 @@ async function evaluateDetectionRules({ clientId, websiteId, websiteName, userId
     // -------------------------------------------------------------------------
     // Rule 4: Repeated Authorization / Access Denied Violations
     // -------------------------------------------------------------------------
-    const normalizedType = (eventType || '').toUpperCase();
     const isAccessViolation =
       ['ACCESS_DENIED', 'AUTHORIZATION_FAILURE', 'PRIVILEGE_ESCALATION'].includes(normalizedType) ||
       ['DENIED', 'FORBIDDEN', 'UNAUTHORIZED'].includes((result || '').toUpperCase());
@@ -369,8 +912,18 @@ async function evaluateDetectionRules({ clientId, websiteId, websiteName, userId
  * @param {object} params
  * @returns {object} { shouldBroadcastAlert, alertId, incidentRef, isOngoingBurst, burstCount }
  */
-function handleAlertDeduplication({ clientId, websiteId, ruleId, targetKey, severity }) {
-  const dedupKey = `${clientId}:${websiteId}:${ruleId}:${targetKey}`;
+function handleAlertDeduplication({ clientId, websiteId, ruleId, targetKey, severity, eventId }) {
+  const isIndividualEventRule = (ruleId || '').includes('MARKS') ||
+    (ruleId || '').includes('ATTENDANCE') ||
+    (ruleId || '').includes('EXAM') ||
+    (ruleId || '').includes('STUDENT') ||
+    (ruleId || '').includes('FEE') ||
+    (ruleId || '').includes('PAYMENT') ||
+    (ruleId || '').includes('DOCUMENT') ||
+    (ruleId || '').includes('QUESTION_PAPER');
+  const dedupKey = isIndividualEventRule && eventId
+    ? `${clientId}:${websiteId}:${ruleId}:${targetKey}:${eventId}`
+    : `${clientId}:${websiteId}:${ruleId}:${targetKey}`;
   const now = Date.now();
   const cooldownMs = RULE_CONFIG.ALERT_DEDUP_COOLDOWN_MINUTES * 60 * 1000;
 
@@ -429,10 +982,10 @@ function handleAlertDeduplication({ clientId, websiteId, ruleId, targetKey, seve
  */
 async function processSecurityTelemetry({ website, recordedEvent, rawPayload }) {
   const clientId = website.client_id;
-  const eventId = recordedEvent.event_id || recordedEvent.id;
-  const eventType = (recordedEvent.event_type || 'SECURITY_EVENT').toUpperCase();
-  const userId = recordedEvent.user_id || 'anonymous';
-  const ipAddress = recordedEvent.ip_address || 'unknown';
+  const eventId = recordedEvent.event_id || recordedEvent.eventId || recordedEvent.id;
+  const eventType = (recordedEvent.event_type || recordedEvent.eventType || 'SECURITY_EVENT').toUpperCase();
+  const userId = recordedEvent.user_id || recordedEvent.userId || 'anonymous';
+  const ipAddress = recordedEvent.ip_address || recordedEvent.ipAddress || 'unknown';
   const result = (recordedEvent.result || 'SUCCESS').toUpperCase();
   const isFailure = result === 'FAILURE' || eventType.includes('FAIL');
 
@@ -474,6 +1027,9 @@ async function processSecurityTelemetry({ website, recordedEvent, rawPayload }) 
       eventType,
       result,
       eventId: recordedEvent.id,
+      metadata: recordedEvent.metadata,
+      endpoint: recordedEvent.endpoint,
+      method: recordedEvent.method,
     });
 
     // 3. Evaluate Phase 3 AI/ML Behaviour Anomaly Analysis (Isolation Forest)
@@ -532,6 +1088,7 @@ async function processSecurityTelemetry({ website, recordedEvent, rawPayload }) 
         ruleId: topRule.ruleId,
         targetKey: topRule.targetKey || ipAddress || userId,
         severity,
+        eventId: recordedEvent.event_id || recordedEvent.id,
       });
 
       primaryAlert = {
@@ -568,32 +1125,28 @@ async function processSecurityTelemetry({ website, recordedEvent, rawPayload }) 
         broadcastThreatAlert(clientId, primaryAlert);
 
         if (severity === 'CRITICAL') {
-          broadcastIncidentCreated(clientId, {
-            incident_ref: dedupResult.incidentRef,
-            website_id: website.website_id,
-            website_name: website.name || website.website_name,
-            title: `Critical Threat Burst: ${topRule.ruleName}`,
-            severity: 'CRITICAL',
-            risk_score: riskScore,
-            threat_confidence: threatConfidence,
-            user_id: userId,
-            ip_address: ipAddress,
-            rule_id: topRule.ruleId,
-            evidence: topRule.evidence,
-            recommended_response: recommendedResponse,
-            created_at: new Date().toISOString(),
-          });
-
-          // Dispatch critical alert email to client admin
-          await notifyClientAdminsOfCriticalIncident({
-            clientId,
-            websiteName: website.name || website.website_name,
-            eventType,
-            userId,
-            ipAddress,
-            severity,
-            details: `${topRule.description} (Recommended: ${recommendedActionText})`,
-          });
+          // Trigger production-grade Critical Incident Response workflow with 60-second Honeypot diversion countdown,
+          // persistent scheduling, and immediate notifications to assigned Admin and Analyst.
+          try {
+            await processCriticalIncidentCreation({
+              website,
+              recordedEvent: {
+                ...recordedEvent,
+                user_id: topRule.targetKey || userId,
+                ip_address: ipAddress,
+                event_type: eventType,
+                event_id: recordedEvent.event_id || recordedEvent.id,
+                actor: topRule.evidence?.actor || recordedEvent.actor || recordedEvent.metadata?.actor,
+                target: topRule.evidence?.target || recordedEvent.target || recordedEvent.metadata?.target,
+              },
+              detectionReason: topRule.description,
+              riskScore,
+              threatConfidence,
+              evidence: topRule.evidence,
+            });
+          } catch (incErr) {
+            console.warn('[Threat Engine] Failed to process critical incident response workflow:', incErr.message);
+          }
         }
       } else {
         console.log(`[Threat Engine] ℹ️ Ongoing burst for ${topRule.targetKey || ipAddress} (${topRule.ruleId}). Suppressing duplicate alert notification #${dedupResult.suppressedCount}.`);

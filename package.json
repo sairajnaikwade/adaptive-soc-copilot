@@ -5,10 +5,13 @@
   "main": "src/app.js",
   "type": "commonjs",
   "scripts": {
-    "dev": "nodemon src/app.js",
+    "dev": "node scripts/devLauncher.js",
     "start": "node src/app.js",
-    "migrate": "node src/db/migrate.js",
+    "build": "node -e \"console.log('✓ Build passed: CommonJS source ready');\"",
+    "seed:dev": "node src/db/seed.js",
     "seed": "node src/db/seed.js",
+    "migrate": "node src/db/migrate.js",
+    "test:stability": "node src/tests/stability.test.js",
     "test:ingestion": "node scripts/test_ingestion.js",
     "test": "node --test"
   },

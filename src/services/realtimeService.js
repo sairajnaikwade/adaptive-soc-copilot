@@ -16,7 +16,9 @@
  * 5. Reverse Proxy & Tunnel Friendly: Sends periodic keepalive heartbeats and no-buffer headers.
  */
 const jwt = require('jsonwebtoken');
+const crypto = require('crypto');
 const { query } = require('../db/pool');
+const { sanitizeMetadata } = require('./securityEventService');
 
 // Map of clientId -> Set of active Express response objects
 const tenantClients = new Map();
@@ -174,20 +176,7 @@ async function handleSseConnection(req, res) {
  */
 function sanitizeBroadcastPayload(data) {
   if (!data || typeof data !== 'object') return {};
-  const clean = { ...data };
-  delete clean.password;
-  delete clean.password_hash;
-  delete clean.passwordHash;
-  delete clean.secret_key;
-  delete clean.secretKey;
-  delete clean.secret_key_hash;
-  delete clean.apiKey;
-  delete clean.api_key;
-  delete clean.api_key_hash;
-  delete clean.otp;
-  delete clean.otp_hash;
-  delete clean.otpHash;
-  return clean;
+  return sanitizeMetadata(data);
 }
 
 /**
@@ -208,18 +197,28 @@ function broadcastToTenant(clientId, eventType, data, websiteId = null) {
   }
 
   const sanitized = sanitizeBroadcastPayload(data);
+  const broadcastId = `bcast_${crypto.randomUUID()}`;
   const payloadString = `event: ${eventType}\ndata: ${JSON.stringify({
     ...sanitized,
+    _broadcastId: broadcastId,
     _broadcastAt: new Date().toISOString(),
   })}\n\n`;
 
   for (const clientRes of clientSet) {
+    if (clientRes.destroyed || clientRes.writableEnded) {
+      clientSet.delete(clientRes);
+      continue;
+    }
     try {
       clientRes.write(payloadString);
     } catch (err) {
       console.warn(`[Realtime SSE] Error writing to client for tenant ${clientId}:`, err.message);
       clientSet.delete(clientRes);
     }
+  }
+
+  if (clientSet.size === 0) {
+    tenantClients.delete(clientId);
   }
 }
 
@@ -282,6 +281,27 @@ function broadcastResponseAction(clientId, action) {
   }, action.website_id);
 }
 
+function broadcastCriticalIncident(clientId, incident) {
+  broadcastToTenant(clientId, 'CRITICAL_INCIDENT_CREATED', {
+    type: 'CRITICAL_INCIDENT_CREATED',
+    incident,
+  }, incident.website_id);
+}
+
+function broadcastCriticalIncidentAcknowledged(clientId, incident) {
+  broadcastToTenant(clientId, 'CRITICAL_INCIDENT_ACKNOWLEDGED', {
+    type: 'CRITICAL_INCIDENT_ACKNOWLEDGED',
+    incident,
+  }, incident.website_id);
+}
+
+function broadcastCriticalIncidentBlocked(clientId, incident) {
+  broadcastToTenant(clientId, 'CRITICAL_INCIDENT_BLOCKED', {
+    type: 'CRITICAL_INCIDENT_BLOCKED',
+    incident,
+  }, incident.website_id);
+}
+
 /**
  * Health check stats for realtime subsystem
  */
@@ -310,5 +330,8 @@ module.exports = {
   broadcastThreatConfidenceUpdated,
   broadcastAnalystFlag,
   broadcastResponseAction,
+  broadcastCriticalIncident,
+  broadcastCriticalIncidentAcknowledged,
+  broadcastCriticalIncidentBlocked,
   getRealtimeHealth,
 };

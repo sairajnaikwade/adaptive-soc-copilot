@@ -38,6 +38,20 @@ router.post('/events', async (req, res) => {
     });
   }
 
+  if (!timestamp) {
+    return res.status(401).json({
+      success: false,
+      error: 'Missing required authentication header: X-SOC-Timestamp',
+    });
+  }
+
+  if (!signature) {
+    return res.status(401).json({
+      success: false,
+      error: 'Missing required authentication header: X-SOC-Signature',
+    });
+  }
+
   try {
     // 2. Lookup website by hashed API Key (including client_id for multi-tenant binding)
     const apiKeyHash = crypto.createHash('sha256').update(apiKey).digest('hex');
@@ -85,49 +99,49 @@ router.post('/events', async (req, res) => {
       });
     }
 
-    // 5. Verify Timestamp (5 minutes window)
-    if (timestamp) {
-      const parsedNum = Number(timestamp);
-      const eventTime = !isNaN(parsedNum) && parsedNum > 0
-        ? (parsedNum < 1e11 ? parsedNum * 1000 : parsedNum)
-        : new Date(timestamp).getTime();
-
-      const now = Date.now();
-      const diffMs = Math.abs(now - eventTime);
-      const MAX_TOLERANCE_MS = 5 * 60 * 1000; // 5 minutes
-
-      if (isNaN(eventTime) || diffMs > MAX_TOLERANCE_MS) {
-        return res.status(400).json({
-          success: false,
-          error: 'Event timestamp is outside the acceptable 5-minute window or invalid format.',
-        });
-      }
+    if (!website.secret_key_hash) {
+      return res.status(403).json({
+        success: false,
+        error: `Secret key not configured for website ${website.website_id}. Ingestion rejected.`,
+      });
     }
 
-    // 6. Verify HMAC Signature if provided or enforced
-    if (signature && website.secret_key_hash) {
-      const payloadString = timestamp
-        ? `${timestamp}.${JSON.stringify(req.body)}`
-        : JSON.stringify(req.body);
+    // 5. Verify Timestamp (mandatory 5-minute replay prevention window)
+    const parsedNum = Number(timestamp);
+    const eventTime = !isNaN(parsedNum) && parsedNum > 0
+      ? (parsedNum < 1e11 ? parsedNum * 1000 : parsedNum)
+      : new Date(timestamp).getTime();
 
-      const expectedSig = crypto
-        .createHmac('sha256', website.secret_key_hash)
-        .update(payloadString)
-        .digest('hex');
+    const now = Date.now();
+    const diffMs = Math.abs(now - eventTime);
+    const MAX_TOLERANCE_MS = 5 * 60 * 1000; // 5 minutes
 
-      // Constant-time comparison
-      const sigBuffer = Buffer.from(signature);
-      const expectedBuffer = Buffer.from(expectedSig);
+    if (isNaN(eventTime) || diffMs > MAX_TOLERANCE_MS) {
+      return res.status(401).json({
+        success: false,
+        error: 'Event timestamp is outside the acceptable 5-minute replay prevention window or invalid format.',
+      });
+    }
 
-      if (
-        sigBuffer.length !== expectedBuffer.length ||
-        !crypto.timingSafeEqual(sigBuffer, expectedBuffer)
-      ) {
-        return res.status(401).json({
-          success: false,
-          error: 'Invalid HMAC signature verification failed.',
-        });
-      }
+    // 6. Verify HMAC Signature (mandatory cryptographic validation)
+    const payloadString = `${timestamp}.${JSON.stringify(req.body)}`;
+    const expectedSig = crypto
+      .createHmac('sha256', website.secret_key_hash)
+      .update(payloadString)
+      .digest('hex');
+
+    // Constant-time comparison
+    const sigBuffer = Buffer.from(signature, 'utf8');
+    const expectedBuffer = Buffer.from(expectedSig, 'utf8');
+
+    if (
+      sigBuffer.length !== expectedBuffer.length ||
+      !crypto.timingSafeEqual(sigBuffer, expectedBuffer)
+    ) {
+      return res.status(401).json({
+        success: false,
+        error: 'Invalid HMAC signature verification failed.',
+      });
     }
 
     // 7. Validate and normalize the payload before anything is persisted
