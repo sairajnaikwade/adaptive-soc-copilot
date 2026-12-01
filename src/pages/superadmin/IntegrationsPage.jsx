@@ -5,7 +5,7 @@
  * Manage connections between SOC CoPilot and protected applications.
  * SECURITY: API keys/secrets are NEVER shown in plaintext after initial creation.
  */
-import React, { useState, useMemo } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   Plug, Globe, CheckCircle2, Clock, WifiOff, Search, X,
   Eye, RefreshCw, PowerOff, Power, Copy, AlertTriangle,
@@ -13,6 +13,7 @@ import {
 import SuperAdminLayout from '../../components/superadmin/SuperAdminLayout';
 import SortableTh from '../../components/common/SortableTh';
 import { useSortableData } from '../../hooks/useSortableData';
+import { fetchPlatformIntegrations } from '../../services/superAdminApi';
 
 // Column sort accessors for values that need converting before comparison
 const TABLE_SORT_ACCESSORS = {
@@ -135,13 +136,34 @@ function IntegrationDrawer({ item, onClose, onAction }) {
 }
 
 export default function IntegrationsPage() {
-  const [integrations, setIntegrations] = useState(MOCK_INTEGRATIONS);
+  const [integrations, setIntegrations] = useState([]);
+  const [loading,      setLoading]      = useState(true);
   const [search,       setSearch]       = useState('');
   const [filterStatus, setFilterStatus] = useState('All');
   const [selected,     setSelected]     = useState(null);
   const [toast,        setToast]        = useState(null);
 
   function showToast(msg) { setToast(msg); setTimeout(() => setToast(null), 3000); }
+
+  async function loadData() {
+    setLoading(true);
+    try {
+      const res = await fetchPlatformIntegrations();
+      if (res.success && res.integrations) {
+        setIntegrations(res.integrations.length > 0 ? res.integrations : MOCK_INTEGRATIONS);
+      } else {
+        setIntegrations(MOCK_INTEGRATIONS);
+      }
+    } catch {
+      setIntegrations(MOCK_INTEGRATIONS);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    loadData();
+  }, []);
 
   function handleAction(id, action) {
     setIntegrations(prev => prev.map(i => {

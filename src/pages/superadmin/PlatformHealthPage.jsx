@@ -13,6 +13,7 @@ import {
 import SuperAdminLayout from '../../components/superadmin/SuperAdminLayout';
 import SortableTh from '../../components/common/SortableTh';
 import { useSortableData } from '../../hooks/useSortableData';
+import { fetchPlatformHealth } from '../../services/superAdminApi';
 
 const TABLE_SORT_ACCESSORS = {};
 
@@ -64,21 +65,32 @@ export default function PlatformHealthPage() {
   const [refreshing, setRefreshing] = useState(false);
   const [lastRefresh, setLastRefresh] = useState(new Date());
 
-  function refresh() {
+  async function refresh() {
     setRefreshing(true);
-    /* TODO: replace with API call — fetchPlatformHealth() */
-    setTimeout(() => {
-      setServices(prev => prev.map(s => ({
-        ...s,
-        responseMs: s.status === 'Operational'
-          ? Math.max(2, s.responseMs + Math.floor((Math.random() - 0.5) * 10))
-          : s.responseMs,
-        lastChecked: new Date(),
-      })));
+    try {
+      const res = await fetchPlatformHealth();
+      if (res.success && res.services) {
+        setServices(res.services.map(s => {
+          const matched = SERVICES_INITIAL.find(x => x.id === s.id);
+          return {
+            ...s,
+            name: matched?.name || s.name,
+            icon: matched?.icon || Server,
+            lastChecked: s.lastChecked || new Date(),
+          };
+        }));
+      }
+    } catch (err) {
+      console.error('Failed to fetch platform health:', err);
+    } finally {
       setLastRefresh(new Date());
       setRefreshing(false);
-    }, 800);
+    }
   }
+
+  useEffect(() => {
+    refresh();
+  }, []);
 
   useEffect(() => {
     let timer = null;

@@ -40,6 +40,7 @@ export default function RequireSuperAdmin({ children }) {
     let isMounted = true;
 
     async function verifyAndRestore() {
+      // If user has another role (ADMIN or ANALYST), send to client workspace immediately
       if (user && user.role !== 'SUPER_ADMIN') {
         if (isMounted) {
           setAuthorized(false);
@@ -48,6 +49,7 @@ export default function RequireSuperAdmin({ children }) {
         return;
       }
 
+      // Proactively attempt session restoration via HttpOnly refresh cookie
       const refreshedToken = await refreshAccessToken();
       const updatedUser = getSessionUser();
 
@@ -102,7 +104,8 @@ export default function RequireSuperAdmin({ children }) {
     if (user && user.role !== 'SUPER_ADMIN') {
       return <Navigate to="/client/login" replace />;
     }
-    return <Navigate to="/super-admin/login?session=expired" replace />;
+    const hadPreviousSession = Boolean(token || user);
+    return <Navigate to={hadPreviousSession ? "/super-admin/login?session=expired" : "/super-admin/login"} replace />;
   }
 
   return children;

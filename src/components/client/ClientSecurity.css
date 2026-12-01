@@ -787,6 +787,12 @@
   border: 1px solid rgba(22, 184, 255, 0.3);
 }
 
+.sec-severity-badge.sev-info {
+  background: rgba(0, 230, 118, 0.14);
+  color: #00E676;
+  border: 1px solid rgba(0, 230, 118, 0.3);
+}
+
 .sec-status-badge {
   display: inline-flex;
   align-items: center;
@@ -2604,6 +2610,7 @@
 .client-badge.high { background: rgba(245, 158, 11, 0.15); color: #F59E0B; border: 1px solid rgba(245, 158, 11, 0.3); }
 .client-badge.medium { background: rgba(6, 182, 212, 0.15); color: #06B6D4; border: 1px solid rgba(6, 182, 212, 0.3); }
 .client-badge.low { background: rgba(34, 197, 94, 0.15); color: #22C55E; border: 1px solid rgba(34, 197, 94, 0.3); }
+.client-badge.info { background: rgba(0, 230, 118, 0.15); color: #00E676; border: 1px solid rgba(0, 230, 118, 0.3); }
 .client-badge.blue { background: rgba(22, 184, 255, 0.15); color: #16B8FF; }
 .client-badge.gray { background: rgba(255, 255, 255, 0.08); color: var(--sa-text-muted); }
 

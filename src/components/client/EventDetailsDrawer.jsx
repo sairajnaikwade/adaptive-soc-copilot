@@ -446,6 +446,282 @@ export default function EventDetailsDrawer({
               </div>
             )}
 
+            {/* Academic Integrity Forensic Evidence & Diff */}
+            {(metadata?.category === 'ACADEMIC_INTEGRITY' || [
+              'UNAUTHORIZED_MARKS_MODIFICATION',
+              'UNAUTHORIZED_ATTENDANCE_MODIFICATION',
+              'BULK_MARKS_MODIFICATION',
+              'BULK_ATTENDANCE_MODIFICATION',
+              'UNAUTHORIZED_EXAM_RESULT_MODIFICATION',
+              'UNAUTHORIZED_STUDENT_DELETION',
+              'UNAUTHORIZED_STUDENT_RECORD_ACCESS',
+            ].includes((event.event_type || '').toUpperCase())) && (
+              <div className="sec-detail-box" style={{ borderColor: 'rgba(255, 61, 79, 0.5)', background: 'rgba(255, 61, 79, 0.05)' }}>
+                <div className="sec-detail-box-title" style={{ color: '#FF3D4F', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <ShieldAlert size={14} />
+                    <span>Academic Integrity Forensics &amp; Diff</span>
+                  </div>
+                  <span style={{ fontSize: '0.68rem', fontWeight: 800, padding: '2px 8px', borderRadius: 4, background: '#FF3D4F', color: '#fff' }}>
+                    CRITICAL INTEGRITY VIOLATION
+                  </span>
+                </div>
+
+                <div style={{ fontSize: '0.82rem', color: 'var(--sa-text-muted)', marginBottom: 12 }}>
+                  {metadata.detection_reason || reason || 'Confirmed unauthorized academic operation detected on protected student records.'}
+                </div>
+
+                <div className="sec-grid-props" style={{ marginBottom: 12 }}>
+                  <div className="sec-prop-item">
+                    <span className="sec-prop-label">Actor Identity</span>
+                    <span className="sec-prop-value mono" style={{ color: '#FFB020' }}>
+                      {metadata.actor?.email || metadata.actor?.user_id || event.user_id || 'Unknown Actor'} ({metadata.actor?.role || event.role || 'STUDENT'})
+                    </span>
+                  </div>
+                  <div className="sec-prop-item">
+                    <span className="sec-prop-label">Target Student</span>
+                    <span className="sec-prop-value mono" style={{ color: '#00FF88' }}>
+                      {metadata.target?.email || metadata.target?.student_id || metadata.target?.user_id || metadata.target_student || '--'}
+                    </span>
+                  </div>
+                  <div className="sec-prop-item">
+                    <span className="sec-prop-label">Operation / Action</span>
+                    <span className="sec-prop-value bold" style={{ color: 'var(--sa-text)' }}>
+                      {metadata.operation || metadata.action || event.event_type}
+                    </span>
+                  </div>
+                  <div className="sec-prop-item">
+                    <span className="sec-prop-label">Subject / Exam Context</span>
+                    <span className="sec-prop-value mono">
+                      {metadata.subject || metadata.subject_id || metadata.class_id || metadata.exam_id || metadata.record?.subject_id || '--'}
+                    </span>
+                  </div>
+                  {metadata.total_records !== undefined && (
+                    <div className="sec-prop-item">
+                      <span className="sec-prop-label">Records Affected</span>
+                      <span className="sec-prop-value bold mono" style={{ color: '#FF3D4F' }}>
+                        {metadata.total_records} record(s)
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                {/* Before / After Evidence Table */}
+                {(metadata.changes || metadata.before_after) && (
+                  <div style={{ background: 'rgba(0, 0, 0, 0.4)', borderRadius: 6, padding: '10px 12px', border: '1px solid rgba(255, 255, 255, 0.08)', marginBottom: 10 }}>
+                    <div style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--sa-text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 6 }}>
+                      Before / After Evidence Comparison
+                    </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 8, fontSize: '0.8rem', alignItems: 'center' }}>
+                      <div>
+                        <span style={{ fontSize: '0.7rem', color: 'var(--sa-text-sub)', display: 'block' }}>Field</span>
+                        <strong className="mono" style={{ color: 'var(--sa-text)' }}>
+                          {(metadata.changes?.field || metadata.before_after?.field || 'Record State')}
+                        </strong>
+                      </div>
+                      <div>
+                        <span style={{ fontSize: '0.7rem', color: 'var(--sa-text-sub)', display: 'block' }}>Before Value</span>
+                        <span className="mono" style={{ background: 'rgba(255, 61, 79, 0.2)', color: '#FF8080', padding: '2px 6px', borderRadius: 4, fontWeight: 700 }}>
+                          {String(metadata.changes?.previous_value ?? metadata.changes?.before ?? metadata.before_after?.previous_value ?? 'N/A')}
+                        </span>
+                      </div>
+                      <div>
+                        <span style={{ fontSize: '0.7rem', color: 'var(--sa-text-sub)', display: 'block' }}>After Value</span>
+                        <span className="mono" style={{ background: 'rgba(0, 255, 136, 0.2)', color: '#00FF88', padding: '2px 6px', borderRadius: 4, fontWeight: 700 }}>
+                          {String(metadata.changes?.new_value ?? metadata.changes?.after ?? metadata.before_after?.new_value ?? 'N/A')}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                <div style={{ fontSize: '0.74rem', color: '#16B8FF', background: 'rgba(22, 184, 255, 0.08)', padding: '6px 10px', borderRadius: 4, borderLeft: '3px solid #16B8FF', marginBottom: 10 }}>
+                  <strong>Response Policy:</strong> Automatic ERP account blocking is <strong>DISABLED</strong> for academic integrity events to permit human investigation.
+                </div>
+
+                <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                  <button
+                    type="button"
+                    className="sa-btn sa-btn-sm"
+                    style={{ background: 'rgba(255, 61, 79, 0.2)', border: '1px solid #FF3D4F', color: '#fff', fontSize: '0.78rem' }}
+                    onClick={() => {
+                      if (onClose) onClose();
+                      navigate('/security/incidents');
+                    }}
+                  >
+                    <span>View in Incident Dashboard</span>
+                    <ArrowRight size={13} style={{ marginLeft: 4 }} />
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Financial Security Forensic Evidence & Diff */}
+            {(metadata?.category === 'FINANCIAL_INTEGRITY' || [
+              'FEE_STATUS_TAMPERING',
+              'PAYMENT_TAMPERING',
+              'UNAUTHORIZED_FEE_MODIFICATION',
+              'UNAUTHORIZED_PAYMENT_AMOUNT_MODIFICATION',
+            ].includes((event.event_type || '').toUpperCase())) && (
+              <div className="sec-detail-box" style={{ borderColor: 'rgba(255, 176, 32, 0.5)', background: 'rgba(255, 176, 32, 0.05)' }}>
+                <div className="sec-detail-box-title" style={{ color: '#FFB020', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <ShieldAlert size={14} />
+                    <span>Financial &amp; Fee Integrity Forensics</span>
+                  </div>
+                  <span style={{ fontSize: '0.68rem', fontWeight: 800, padding: '2px 8px', borderRadius: 4, background: '#FFB020', color: '#000' }}>
+                    FINANCIAL TAMPERING VIOLATION
+                  </span>
+                </div>
+
+                <div style={{ fontSize: '0.82rem', color: 'var(--sa-text-muted)', marginBottom: 12 }}>
+                  {metadata.reason || metadata.detection_reason || 'Unauthorized modification attempt on student fee records or payment gateway parameters.'}
+                </div>
+
+                <div className="sec-grid-props" style={{ marginBottom: 12 }}>
+                  <div className="sec-prop-item">
+                    <span className="sec-prop-label">Actor Identity</span>
+                    <span className="sec-prop-value mono" style={{ color: '#FFB020' }}>
+                      {metadata.actor?.user_id || event.user_id || 'Unknown Actor'} ({metadata.actor?.role || event.role || 'STUDENT'})
+                    </span>
+                  </div>
+                  <div className="sec-prop-item">
+                    <span className="sec-prop-label">Target Student</span>
+                    <span className="sec-prop-value mono" style={{ color: '#00FF88' }}>
+                      {metadata.student_id || metadata.target?.student_id || metadata.target_student || '--'}
+                    </span>
+                  </div>
+                  <div className="sec-prop-item">
+                    <span className="sec-prop-label">Fee Record ID</span>
+                    <span className="sec-prop-value mono">
+                      {metadata.fee_id || metadata.fee_record_id || '--'}
+                    </span>
+                  </div>
+                  <div className="sec-prop-item">
+                    <span className="sec-prop-label">Endpoint / Method</span>
+                    <span className="sec-prop-value mono">
+                      {event.method || 'POST'} {event.endpoint || '/api/fees/manage'}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Status & Amount Delta Diff */}
+                <div style={{ background: 'rgba(0, 0, 0, 0.4)', borderRadius: 6, padding: '10px 12px', border: '1px solid rgba(255, 255, 255, 0.08)', marginBottom: 10 }}>
+                  <div style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--sa-text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 6 }}>
+                    Payment Tampering Delta Diff
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 8, fontSize: '0.8rem', alignItems: 'center' }}>
+                    <div>
+                      <span style={{ fontSize: '0.7rem', color: 'var(--sa-text-sub)', display: 'block' }}>Payment Status</span>
+                      <strong className="mono" style={{ color: '#FF4D5E' }}>
+                        {metadata.previous_status || 'PENDING'} → {metadata.attempted_status || 'PAID'}
+                      </strong>
+                    </div>
+                    <div>
+                      <span style={{ fontSize: '0.7rem', color: 'var(--sa-text-sub)', display: 'block' }}>Amount Override</span>
+                      <strong className="mono" style={{ color: '#FFB020' }}>
+                        ₹{metadata.previous_amount ?? 0} → ₹{metadata.attempted_amount ?? (metadata.paid_amount ?? 65000)}
+                      </strong>
+                    </div>
+                    <div>
+                      <span style={{ fontSize: '0.7rem', color: 'var(--sa-text-sub)', display: 'block' }}>Policy Enforcement</span>
+                      <strong style={{ color: '#00FF88' }}>
+                        REJECTED (HTTP {event.result === 'FAILURE' ? '403' : 'DENIED'})
+                      </strong>
+                    </div>
+                  </div>
+                </div>
+
+                <div style={{ padding: '6px 10px', background: 'rgba(0, 255, 136, 0.08)', borderRadius: 4, fontSize: '0.75rem', color: '#00FF88', marginBottom: 10 }}>
+                  🛡️ <strong>Response Policy:</strong> Automatic ERP block countdown is disabled for financial integrity events. Authorized Client Admins preserve manual block/unblock authority.
+                </div>
+              </div>
+            )}
+
+            {/* Document Security Forensics */}
+            {(metadata?.category === 'DOCUMENT_SECURITY' || [
+              'DOCUMENT_DOWNLOAD',
+              'CONFIDENTIAL_DOCUMENT_ACCESS',
+              'SUSPICIOUS_BULK_DOWNLOAD',
+              'UNAUTHORIZED_DOCUMENT_ACCESS',
+              'QUESTION_PAPER_ACCESS',
+            ].includes((event.event_type || '').toUpperCase())) && (
+              <div className="sec-detail-box" style={{ borderColor: 'rgba(0, 229, 255, 0.5)', background: 'rgba(0, 229, 255, 0.05)' }}>
+                <div className="sec-detail-box-title" style={{ color: '#00E5FF', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <Layers size={14} />
+                    <span>Document Security Forensics</span>
+                  </div>
+                  <span style={{ fontSize: '0.68rem', fontWeight: 800, padding: '2px 8px', borderRadius: 4, background: event.event_type === 'QUESTION_PAPER_ACCESS' ? '#FF3D4F' : '#00E5FF', color: event.event_type === 'QUESTION_PAPER_ACCESS' ? '#fff' : '#000' }}>
+                    {event.event_type || 'DOCUMENT_EVENT'}
+                  </span>
+                </div>
+
+                <div className="sec-grid-props" style={{ marginBottom: 10 }}>
+                  <div className="sec-prop-item">
+                    <span className="sec-prop-label">Document ID</span>
+                    <span className="sec-prop-value mono">{metadata.document_id || '--'}</span>
+                  </div>
+                  <div className="sec-prop-item">
+                    <span className="sec-prop-label">Document Name</span>
+                    <span className="sec-prop-value">{metadata.document_name || '--'}</span>
+                  </div>
+                  <div className="sec-prop-item">
+                    <span className="sec-prop-label">Classification</span>
+                    <span className="sec-prop-value bold" style={{ color: metadata.confidential || event.event_type === 'QUESTION_PAPER_ACCESS' ? '#FF4D5E' : '#00FF88' }}>
+                      {metadata.confidential || event.event_type === 'QUESTION_PAPER_ACCESS' ? 'RESTRICTED / CONFIDENTIAL' : 'PUBLIC / ACADEMIC'}
+                    </span>
+                  </div>
+                  {metadata.count !== undefined && (
+                    <div className="sec-prop-item">
+                      <span className="sec-prop-label">Velocity Count</span>
+                      <span className="sec-prop-value mono bold" style={{ color: '#FFB020' }}>
+                        {metadata.count} files in {metadata.window_seconds || 15}s
+                      </span>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Brute-Force Burst Forensics */}
+            {(metadata?.category === 'BRUTE_FORCE' || event.event_type === 'BRUTE_FORCE_ATTACK_DETECTED') && (
+              <div className="sec-detail-box" style={{ borderColor: 'rgba(255, 77, 94, 0.5)', background: 'rgba(255, 77, 94, 0.05)' }}>
+                <div className="sec-detail-box-title" style={{ color: '#FF4D5E', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <ShieldAlert size={14} />
+                    <span>Brute-Force Attack Velocity Forensics</span>
+                  </div>
+                  <span style={{ fontSize: '0.68rem', fontWeight: 800, padding: '2px 8px', borderRadius: 4, background: '#FF4D5E', color: '#fff' }}>
+                    THRESHOLD EXCEEDED (&gt;10 / 30s)
+                  </span>
+                </div>
+
+                <div className="sec-grid-props">
+                  <div className="sec-prop-item">
+                    <span className="sec-prop-label">Failed Attempts</span>
+                    <span className="sec-prop-value bold mono" style={{ color: '#FF4D5E' }}>
+                      {metadata.attempt_count || '11+'} attempts
+                    </span>
+                  </div>
+                  <div className="sec-prop-item">
+                    <span className="sec-prop-label">Rolling Window</span>
+                    <span className="sec-prop-value mono">30 seconds</span>
+                  </div>
+                  <div className="sec-prop-item">
+                    <span className="sec-prop-label">Target Account</span>
+                    <span className="sec-prop-value mono" style={{ color: '#FFB020' }}>
+                      {event.user_id || metadata.target_user || 'Target Account'}
+                    </span>
+                  </div>
+                  <div className="sec-prop-item">
+                    <span className="sec-prop-label">Source IP</span>
+                    <span className="sec-prop-value mono">{event.ip_address || '--'}</span>
+                  </div>
+                </div>
+              </div>
+            )}
+
             {/* Core Identification */}
             <div className="sec-detail-box">
               <div className="sec-detail-box-title">

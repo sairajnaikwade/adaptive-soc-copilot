@@ -16,10 +16,12 @@ import {
   Activity,
   Flag,
   ArrowRight,
+  Check,
 } from 'lucide-react';
 import { useNavigate, Link } from 'react-router-dom';
 import ClientLayout from '../../components/client/ClientLayout';
-import { fetchIncidents } from '../../services/securityApi';
+import CriticalCountdownTimer from '../../components/client/CriticalCountdownTimer';
+import { fetchIncidents, acknowledgeIncident } from '../../services/securityApi';
 import { subscribeToRealtimeEvent } from '../../services/realtimeClient';
 
 function formatTime(t) {
@@ -29,6 +31,14 @@ function formatTime(t) {
 }
 
 const STATUS_BADGES = {
+  PENDING_ACKNOWLEDGEMENT: { bg: 'rgba(255, 61, 79, 0.25)', border: 'rgba(255, 61, 79, 0.6)', color: '#FF3D4F', label: 'PENDING ACK' },
+  ACKNOWLEDGED: { bg: 'rgba(22, 184, 255, 0.2)', border: 'rgba(22, 184, 255, 0.5)', color: '#16B8FF', label: 'ACKNOWLEDGED' },
+  DIVERTED_TO_HONEYPOT: { bg: 'rgba(255, 61, 79, 0.25)', border: 'rgba(255, 61, 79, 0.6)', color: '#FF647C', label: 'HONEYPOT DIVERTED' },
+  DIVERSION_FAILED: { bg: 'rgba(255, 176, 32, 0.25)', border: 'rgba(255, 176, 32, 0.6)', color: '#FFB020', label: 'DIVERSION FAILED' },
+  AUTO_BLOCKED: { bg: 'rgba(255, 61, 79, 0.3)', border: 'rgba(255, 61, 79, 0.8)', color: '#FF3D4F', label: 'LEGACY BLOCKED' },
+  MANUALLY_BLOCKED: { bg: 'rgba(255, 176, 32, 0.25)', border: 'rgba(255, 176, 32, 0.6)', color: '#FFB020', label: 'MANUALLY BLOCKED' },
+  BLOCK_FAILED: { bg: 'rgba(255, 61, 79, 0.4)', border: 'rgba(255, 61, 79, 0.9)', color: '#FF3D4F', label: 'BLOCK FAILED' },
+  BLOCKED: { bg: 'rgba(255, 61, 79, 0.3)', border: 'rgba(255, 61, 79, 0.8)', color: '#FF3D4F', label: 'BLOCKED' },
   OPEN: { bg: 'rgba(255, 61, 79, 0.15)', border: 'rgba(255, 61, 79, 0.35)', color: '#FF3D4F', label: 'OPEN' },
   INVESTIGATING: { bg: 'rgba(22, 184, 255, 0.15)', border: 'rgba(22, 184, 255, 0.35)', color: '#16B8FF', label: 'INVESTIGATING' },
   CONTAINED: { bg: 'rgba(255, 176, 32, 0.15)', border: 'rgba(255, 176, 32, 0.35)', color: '#FFB020', label: 'CONTAINED' },
@@ -44,6 +54,7 @@ export default function IncidentsListPage() {
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [severityFilter, setSeverityFilter] = useState('ALL');
   const [searchTerm, setSearchTerm] = useState('');
+  const [acknowledgingId, setAcknowledgingId] = useState(null);
 
   const loadIncidents = useCallback(async () => {
     setLoading(true);
@@ -72,11 +83,36 @@ export default function IncidentsListPage() {
 
   // Real-time updates
   useEffect(() => {
-    const unsub = subscribeToRealtimeEvent('SECURITY_EVENT', () => {
-      loadIncidents();
-    });
-    return unsub;
+    const unsubSec = subscribeToRealtimeEvent('SECURITY_EVENT', () => loadIncidents());
+    const unsubCrit = subscribeToRealtimeEvent('CRITICAL_INCIDENT_CREATED', () => loadIncidents());
+    const unsubAck = subscribeToRealtimeEvent('CRITICAL_INCIDENT_ACKNOWLEDGED', () => loadIncidents());
+    const unsubBlk = subscribeToRealtimeEvent('CRITICAL_INCIDENT_BLOCKED', () => loadIncidents());
+    return () => {
+      unsubSec();
+      unsubCrit();
+      unsubAck();
+      unsubBlk();
+    };
   }, [loadIncidents]);
+
+  const handleQuickAcknowledge = async (e, inc) => {
+    e.stopPropagation();
+    const id = inc.id || inc.incident_id;
+    if (!id) return;
+    setAcknowledgingId(id);
+    try {
+      const { ok, data } = await acknowledgeIncident(id, 'Incident acknowledged via incidents list view');
+      if (ok && data?.success) {
+        loadIncidents();
+      } else {
+        alert(data?.error || 'Failed to acknowledge incident.');
+      }
+    } catch {
+      alert('Network error while acknowledging incident.');
+    } finally {
+      setAcknowledgingId(null);
+    }
+  };
 
   return (
     <ClientLayout pageTitle="Incident Management & Investigation" onRefresh={loadIncidents} loading={loading}>
@@ -132,22 +168,30 @@ export default function IncidentsListPage() {
             paddingTop: 14,
             borderTop: '1px solid rgba(255, 255, 255, 0.06)',
           }}>
+            {incidents.filter(i => i.status === 'PENDING_ACKNOWLEDGEMENT').length > 0 && (
+              <div style={{ background: 'rgba(255, 61, 79, 0.12)', border: '1px solid rgba(255, 61, 79, 0.35)', padding: '10px 14px', borderRadius: 6 }}>
+                <div style={{ fontSize: '0.72rem', color: '#FF3D4F', fontWeight: 600, textTransform: 'uppercase' }}>Pending 60s Acknowledgement</div>
+                <div style={{ fontSize: '1.25rem', fontWeight: 700, color: '#FF3D4F', marginTop: 2 }}>
+                  {incidents.filter(i => i.status === 'PENDING_ACKNOWLEDGEMENT').length}
+                </div>
+              </div>
+            )}
             <div style={{ background: 'rgba(4, 15, 9, 0.6)', padding: '10px 14px', borderRadius: 6 }}>
               <div style={{ fontSize: '0.72rem', color: 'var(--sa-text-muted)', textTransform: 'uppercase' }}>Active Incidents</div>
               <div style={{ fontSize: '1.25rem', fontWeight: 700, color: '#FF3D4F', marginTop: 2 }}>
-                {incidents.filter(i => i.status === 'OPEN' || i.status === 'INVESTIGATING').length}
+                {incidents.filter(i => i.status === 'OPEN' || i.status === 'INVESTIGATING' || i.status === 'PENDING_ACKNOWLEDGEMENT').length}
               </div>
             </div>
             <div style={{ background: 'rgba(4, 15, 9, 0.6)', padding: '10px 14px', borderRadius: 6 }}>
               <div style={{ fontSize: '0.72rem', color: 'var(--sa-text-muted)', textTransform: 'uppercase' }}>Under Investigation</div>
               <div style={{ fontSize: '1.25rem', fontWeight: 700, color: '#16B8FF', marginTop: 2 }}>
-                {incidents.filter(i => i.status === 'INVESTIGATING').length}
+                {incidents.filter(i => i.status === 'INVESTIGATING' || i.status === 'ACKNOWLEDGED').length}
               </div>
             </div>
             <div style={{ background: 'rgba(4, 15, 9, 0.6)', padding: '10px 14px', borderRadius: 6 }}>
               <div style={{ fontSize: '0.72rem', color: 'var(--sa-text-muted)', textTransform: 'uppercase' }}>Contained & Mitigated</div>
               <div style={{ fontSize: '1.25rem', fontWeight: 700, color: '#FFB020', marginTop: 2 }}>
-                {incidents.filter(i => i.status === 'CONTAINED').length}
+                {incidents.filter(i => i.status === 'CONTAINED' || i.status === 'DIVERTED_TO_HONEYPOT' || i.status === 'AUTO_BLOCKED' || i.status === 'MANUALLY_BLOCKED').length}
               </div>
             </div>
             <div style={{ background: 'rgba(4, 15, 9, 0.6)', padding: '10px 14px', borderRadius: 6 }}>
@@ -200,6 +244,11 @@ export default function IncidentsListPage() {
               }}
             >
               <option value="ALL">All Statuses</option>
+              <option value="PENDING_ACKNOWLEDGEMENT">Pending Acknowledgement</option>
+              <option value="ACKNOWLEDGED">Acknowledged</option>
+              <option value="DIVERTED_TO_HONEYPOT">Honeypot Diverted</option>
+              <option value="DIVERSION_FAILED">Diversion Failed</option>
+              <option value="MANUALLY_BLOCKED">Manually Blocked</option>
               <option value="OPEN">Open</option>
               <option value="INVESTIGATING">Investigating</option>
               <option value="CONTAINED">Contained</option>
@@ -307,7 +356,9 @@ export default function IncidentsListPage() {
                         </td>
                         <td>
                           <div style={{ fontWeight: 600, color: 'var(--sa-text)', maxWidth: 280 }}>
-                            {inc.title}
+                            {inc.incident_id === 'INC-AUDIT-001'
+                              ? '[Historical Audit Case] Legacy Deadline Verification Case'
+                              : inc.title}
                           </div>
                           <div style={{ fontSize: '0.74rem', color: 'var(--sa-text-muted)', marginTop: 2, maxWidth: 280, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                             {inc.description}
@@ -397,19 +448,44 @@ export default function IncidentsListPage() {
                           }}>
                             {statusBadge.label}
                           </span>
+                          {inc.status === 'PENDING_ACKNOWLEDGEMENT' && (
+                            <div style={{ marginTop: 4 }}>
+                              <CriticalCountdownTimer deadline={inc.acknowledgement_deadline} onExpire={loadIncidents} compact />
+                            </div>
+                          )}
                         </td>
                         <td style={{ textAlign: 'right' }}>
-                          <button
-                            className="sa-btn sa-btn-subtle"
-                            style={{ padding: '5px 12px', fontSize: '0.75rem' }}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              navigate(`/security/incidents/${encodeURIComponent(inc.id || inc.incident_id)}`);
-                            }}
-                          >
-                            <Eye size={13} />
-                            <span>Investigate</span>
-                          </button>
+                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                            {inc.status === 'PENDING_ACKNOWLEDGEMENT' && (
+                              <button
+                                className="sa-btn"
+                                style={{
+                                  padding: '5px 10px',
+                                  fontSize: '0.75rem',
+                                  background: 'rgba(0, 230, 118, 0.2)',
+                                  border: '1px solid rgba(0, 230, 118, 0.4)',
+                                  color: '#00FF88',
+                                }}
+                                disabled={acknowledgingId === (inc.id || inc.incident_id)}
+                                onClick={(e) => handleQuickAcknowledge(e, inc)}
+                                title="Acknowledge critical incident to stop auto-block"
+                              >
+                                <Check size={12} style={{ marginRight: 4 }} />
+                                <span>{acknowledgingId === (inc.id || inc.incident_id) ? 'Acking...' : 'Acknowledge'}</span>
+                              </button>
+                            )}
+                            <button
+                              className="sa-btn sa-btn-subtle"
+                              style={{ padding: '5px 12px', fontSize: '0.75rem' }}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                navigate(`/security/incidents/${encodeURIComponent(inc.id || inc.incident_id)}`);
+                              }}
+                            >
+                              <Eye size={13} />
+                              <span>Investigate</span>
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     );

@@ -45,6 +45,15 @@ import TrustScoresPage         from './pages/client/TrustScoresPage';
 import BlockedEntitiesPage     from './pages/client/BlockedEntitiesPage';
 import IncidentInvestigationPage from './pages/client/IncidentInvestigationPage';
 import IncidentsListPage         from './pages/client/IncidentsListPage';
+import ExplainabilityPage        from './pages/client/ExplainabilityPage';
+import FeedbackPage              from './pages/client/FeedbackPage';
+import AttackTimelinePage        from './pages/client/AttackTimelinePage';
+import SecurityReportsPage       from './pages/client/SecurityReportsPage';
+import ThreatNotificationsPage   from './pages/client/ThreatNotificationsPage';
+import SecurityPoliciesPage      from './pages/client/SecurityPoliciesPage';
+import HoneypotPage              from './pages/client/HoneypotPage';
+import EntityProfilesPage        from './pages/client/EntityProfilesPage';
+import ResponseActionsPage      from './pages/client/ResponseActionsPage';
 import ComingSoonPage            from './pages/client/ComingSoonPage';
 
 export default function App() {
@@ -185,12 +194,12 @@ export default function App() {
           }
         />
 
-        {/* SHAP Explainable AI */}
+        {/* AI Explainability & Feature Attribution */}
         <Route
           path="/security/explainability"
           element={
             <RequireClientAuth>
-              <ComingSoonPage moduleKey="/security/explainability" />
+              <ExplainabilityPage />
             </RequireClientAuth>
           }
         />
@@ -200,7 +209,7 @@ export default function App() {
           path="/security/users"
           element={
             <RequireClientAuth>
-              <ComingSoonPage moduleKey="/security/users" />
+              <EntityProfilesPage />
             </RequireClientAuth>
           }
         />
@@ -210,7 +219,7 @@ export default function App() {
           path="/security/timeline"
           element={
             <RequireClientAuth>
-              <ComingSoonPage moduleKey="/security/timeline" />
+              <AttackTimelinePage />
             </RequireClientAuth>
           }
         />
@@ -220,7 +229,7 @@ export default function App() {
           path="/security/honeypot"
           element={
             <RequireClientAuth>
-              <ComingSoonPage moduleKey="/security/honeypot" />
+              <HoneypotPage />
             </RequireClientAuth>
           }
         />
@@ -240,7 +249,7 @@ export default function App() {
           path="/security/response-actions"
           element={
             <RequireClientAuth>
-              <BlockedEntitiesPage />
+              <ResponseActionsPage />
             </RequireClientAuth>
           }
         />
@@ -250,7 +259,7 @@ export default function App() {
           path="/security/feedback"
           element={
             <RequireClientAuth>
-              <ComingSoonPage moduleKey="/security/feedback" />
+              <FeedbackPage />
             </RequireClientAuth>
           }
         />
@@ -260,7 +269,7 @@ export default function App() {
           path="/security/reports"
           element={
             <RequireClientAuth>
-              <ComingSoonPage moduleKey="/security/reports" />
+              <SecurityReportsPage />
             </RequireClientAuth>
           }
         />
@@ -270,7 +279,7 @@ export default function App() {
           path="/security/notifications"
           element={
             <RequireClientAuth>
-              <ComingSoonPage moduleKey="/security/notifications" />
+              <ThreatNotificationsPage />
             </RequireClientAuth>
           }
         />
@@ -280,7 +289,7 @@ export default function App() {
           path="/security/policies"
           element={
             <RequireClientAuth>
-              <ComingSoonPage moduleKey="/security/policies" />
+              <SecurityPoliciesPage />
             </RequireClientAuth>
           }
         />

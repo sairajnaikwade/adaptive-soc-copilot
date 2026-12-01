@@ -209,6 +209,8 @@ export default function ThreatAlertsPage() {
               <option value="CRITICAL">Critical</option>
               <option value="HIGH">High</option>
               <option value="MEDIUM">Medium</option>
+              <option value="LOW">Low</option>
+              <option value="INFO">Info</option>
             </select>
           </div>
           <span style={{ fontSize: '0.8rem', color: 'var(--sa-text-muted)' }}>

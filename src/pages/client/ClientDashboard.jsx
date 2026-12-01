@@ -28,11 +28,14 @@ import {
 } from 'lucide-react';
 import ClientLayout from '../../components/client/ClientLayout';
 import EventDetailsDrawer from '../../components/client/EventDetailsDrawer';
+import CriticalIncidentSection from '../../components/client/CriticalIncidentSection';
 import globeImg from '../../assets/images/cyber-globe.png';
 import {
   fetchSecurityStats,
   fetchProtectedWebsites,
   fetchSecurityEvents,
+  fetchCriticalIncidentStats,
+  fetchIncidents,
 } from '../../services/securityApi';
 import { getSessionUser } from '../../services/authApi';
 import { subscribeToRealtimeEvent, subscribeToConnectionStatus } from '../../services/realtimeClient';
@@ -66,6 +69,8 @@ export default function ClientDashboard() {
   const [stats, setStats] = useState(null);
   const [websites, setWebsites] = useState([]);
   const [liveEvents, setLiveEvents] = useState([]);
+  const [criticalStats, setCriticalStats] = useState({});
+  const [criticalIncidents, setCriticalIncidents] = useState([]);
   const [selectedEvent, setSelectedEvent] = useState(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -79,10 +84,12 @@ export default function ClientDashboard() {
   async function loadDashboardData(isSilent = false) {
     if (!isSilent) setLoading(true);
     try {
-      const [statsRes, webRes, eventsRes] = await Promise.all([
+      const [statsRes, webRes, eventsRes, critStatsRes, critIncRes] = await Promise.all([
         fetchSecurityStats(),
         fetchProtectedWebsites(),
         fetchSecurityEvents({ limit: 10, website_id: selectedWebsite !== 'ALL' ? selectedWebsite : undefined }),
+        fetchCriticalIncidentStats(),
+        fetchIncidents({ limit: 50 }),
       ]);
 
       if (statsRes.ok && statsRes.data.success) {
@@ -93,6 +100,12 @@ export default function ClientDashboard() {
       }
       if (eventsRes.ok && eventsRes.data.success) {
         setLiveEvents(eventsRes.data.events || []);
+      }
+      if (critStatsRes.ok && critStatsRes.data.success) {
+        setCriticalStats(critStatsRes.data.stats || {});
+      }
+      if (critIncRes.ok && critIncRes.data.success) {
+        setCriticalIncidents(critIncRes.data.incidents || []);
       }
     } catch (err) {
       console.warn('[Client Dashboard] Telemetry load error:', err.message);
@@ -166,9 +179,26 @@ export default function ClientDashboard() {
       });
     });
 
+    const unsubCritCreated = subscribeToRealtimeEvent('CRITICAL_INCIDENT_CREATED', () => {
+      loadDashboardData(true);
+    });
+    const unsubCritAck = subscribeToRealtimeEvent('CRITICAL_INCIDENT_ACKNOWLEDGED', () => {
+      loadDashboardData(true);
+    });
+    const unsubCritBlock = subscribeToRealtimeEvent('CRITICAL_INCIDENT_BLOCKED', () => {
+      loadDashboardData(true);
+    });
+    const unsubResp = subscribeToRealtimeEvent('RESPONSE_ACTION', () => {
+      loadDashboardData(true);
+    });
+
     return () => {
       unsubStream();
       unsubEvent();
+      unsubCritCreated();
+      unsubCritAck();
+      unsubCritBlock();
+      unsubResp();
     };
   }, []);
 
@@ -281,6 +311,16 @@ export default function ClientDashboard() {
             </div>
           </div>
         </section>
+
+        {/* ============================================================
+            1.5 CRITICAL INCIDENT RESPONSE & 60-SECOND HONEYPOT DIVERSION
+            ============================================================ */}
+        <CriticalIncidentSection
+          stats={criticalStats}
+          incidents={criticalIncidents}
+          user={user}
+          onActionComplete={() => loadDashboardData(true)}
+        />
 
         {/* ============================================================
             2. 6 KPI CARDS (Real Telemetry + Accurate Coming Soon Status)
@@ -457,6 +497,30 @@ export default function ClientDashboard() {
               <tbody>
                 {displayedEvents.length > 0 ? (
                   sortedEvents.slice(0, 7).map((ev) => {
+                    const isAcademic = [
+                      'UNAUTHORIZED_MARKS_MODIFICATION',
+                      'UNAUTHORIZED_ATTENDANCE_MODIFICATION',
+                      'BULK_MARKS_MODIFICATION',
+                      'BULK_ATTENDANCE_MODIFICATION',
+                      'UNAUTHORIZED_EXAM_RESULT_MODIFICATION',
+                      'UNAUTHORIZED_STUDENT_DELETION',
+                      'UNAUTHORIZED_STUDENT_RECORD_ACCESS',
+                    ].includes((ev.event_type || '').toUpperCase());
+                    const isFinancial = [
+                      'FEE_STATUS_TAMPERING',
+                      'PAYMENT_TAMPERING',
+                      'UNAUTHORIZED_FEE_MODIFICATION',
+                      'UNAUTHORIZED_PAYMENT_AMOUNT_MODIFICATION',
+                    ].includes((ev.event_type || '').toUpperCase());
+                    const isDocument = [
+                      'DOCUMENT_DOWNLOAD',
+                      'CONFIDENTIAL_DOCUMENT_ACCESS',
+                      'SUSPICIOUS_BULK_DOWNLOAD',
+                      'UNAUTHORIZED_DOCUMENT_ACCESS',
+                      'QUESTION_PAPER_ACCESS',
+                    ].includes((ev.event_type || '').toUpperCase());
+                    const isBruteForce = (ev.event_type || '').toUpperCase() === 'BRUTE_FORCE_ATTACK_DETECTED';
+
                     const isFail = ev.result === 'FAILURE' || (ev.event_type || '').includes('FAIL');
                     return (
                       <tr key={ev.id || ev.event_id || Math.random()}>
@@ -464,12 +528,39 @@ export default function ClientDashboard() {
                           {new Date(ev.timestamp || ev.created_at || Date.now()).toLocaleTimeString()}
                         </td>
                         <td>
-                          <span className="bold" style={{ color: isFail ? '#FF3D4F' : 'var(--sa-text)' }}>
-                            {ev.event_type || 'SECURITY_EVENT'}
-                          </span>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                            <span className="bold" style={{ color: (isAcademic || isFinancial || isBruteForce) ? '#FF4D5E' : (isDocument ? '#00E5FF' : (isFail ? '#FF3D4F' : 'var(--sa-text)')) }}>
+                              {ev.event_type || 'SECURITY_EVENT'}
+                            </span>
+                            {isAcademic && (
+                              <span style={{ fontSize: '0.62rem', fontWeight: 800, padding: '1px 5px', borderRadius: 3, background: 'rgba(255, 61, 79, 0.25)', color: '#FF8080', border: '1px solid rgba(255, 61, 79, 0.4)' }}>
+                                ACADEMIC
+                              </span>
+                            )}
+                            {isFinancial && (
+                              <span style={{ fontSize: '0.62rem', fontWeight: 800, padding: '1px 5px', borderRadius: 3, background: 'rgba(255, 176, 32, 0.25)', color: '#FFB020', border: '1px solid rgba(255, 176, 32, 0.4)' }}>
+                                FINANCIAL
+                              </span>
+                            )}
+                            {isDocument && (
+                              <span style={{ fontSize: '0.62rem', fontWeight: 800, padding: '1px 5px', borderRadius: 3, background: 'rgba(0, 229, 255, 0.2)', color: '#00E5FF', border: '1px solid rgba(0, 229, 255, 0.4)' }}>
+                                DOCUMENT
+                              </span>
+                            )}
+                            {isBruteForce && (
+                              <span style={{ fontSize: '0.62rem', fontWeight: 800, padding: '1px 5px', borderRadius: 3, background: 'rgba(255, 77, 94, 0.25)', color: '#FF4D5E', border: '1px solid rgba(255, 77, 94, 0.4)' }}>
+                                BRUTE-FORCE
+                              </span>
+                            )}
+                          </div>
                         </td>
                         <td className="mono">
-                          {ev.user_identifier || ev.user_id || 'anonymous'}
+                          <div>{ev.user_identifier || ev.user_id || 'anonymous'}</div>
+                          {(ev.metadata?.target?.student_id || ev.metadata?.student_id) && (
+                            <div style={{ fontSize: '0.7rem', color: 'var(--sa-text-muted)' }}>
+                              Target: {ev.metadata.target?.student_id || ev.metadata.student_id}
+                            </div>
+                          )}
                         </td>
                         <td>
                           <span className="client-app-tag">
@@ -480,9 +571,15 @@ export default function ClientDashboard() {
                           {ev.ip_address || 'Not captured'}
                         </td>
                         <td>
-                          <span className={`client-status-badge ${isFail ? 'failed' : 'success'}`}>
-                            {ev.result || (isFail ? 'FAILURE' : 'SUCCESS')}
-                          </span>
+                          {(isAcademic || isFinancial || isBruteForce || ev.event_type === 'QUESTION_PAPER_ACCESS') ? (
+                            <span className="client-status-badge failed" style={{ background: 'rgba(255, 61, 79, 0.2)', color: '#FF4D5E', border: '1px solid rgba(255, 61, 79, 0.4)' }}>
+                              CRITICAL
+                            </span>
+                          ) : (
+                            <span className={`client-status-badge ${isFail ? 'failed' : 'success'}`}>
+                              {ev.result || (isFail ? 'FAILURE' : 'SUCCESS')}
+                            </span>
+                          )}
                         </td>
                         <td style={{ textAlign: 'right' }}>
                           <button

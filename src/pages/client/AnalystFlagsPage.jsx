@@ -360,6 +360,7 @@ export default function AnalystFlagsPage() {
               <option value="HIGH">🟠 High</option>
               <option value="MEDIUM">🟡 Medium</option>
               <option value="LOW">🟢 Low</option>
+              <option value="INFO">ℹ️ Info</option>
             </select>
 
             {/* Website App Filter */}

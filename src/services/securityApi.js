@@ -6,7 +6,7 @@
  * Strictly uses signed JWT Bearer authentication.
  */
 
-import { getValidAccessToken, refreshAccessToken, clearSession } from './authApi';
+import { getAccessToken, getValidAccessToken, refreshAccessToken, clearSession } from './authApi';
 
 const BASE = '/api/security';
 
@@ -38,13 +38,14 @@ async function apiFetch(method, path, body, isRetry = false) {
       if (refreshedToken) {
         return await apiFetch(method, path, body, true);
       }
-      // If refresh failed (token expired or revoked), clear session and redirect
-      clearSession();
-      if (typeof window !== 'undefined' && window.location && !window.location.pathname.includes('/login')) {
-        const targetLogin = window.location.pathname.startsWith('/super-admin')
-          ? '/super-admin/login'
-          : '/client/login';
-        window.location.href = `${targetLogin}?session=expired`;
+      // If session was revoked or expired server-side, refreshAccessToken cleared the session
+      if (!getAccessToken()) {
+        if (typeof window !== 'undefined' && window.location && !window.location.pathname.includes('/login')) {
+          const targetLogin = window.location.pathname.startsWith('/super-admin')
+            ? '/super-admin/login'
+            : '/client/login';
+          window.location.href = `${targetLogin}?session=expired`;
+        }
       }
     }
 
@@ -132,6 +133,21 @@ export async function fetchBehaviourAnalysis(params = {}) {
 }
 
 /**
+ * GET /api/security/explainability — AI Explainability & Feature Attribution
+ * @param {object} params
+ */
+export async function fetchExplainabilityData(params = {}) {
+  const query = new URLSearchParams();
+  Object.entries(params).forEach(([k, v]) => {
+    if (v !== undefined && v !== null && v !== '' && v !== 'ALL') {
+      query.append(k, v);
+    }
+  });
+  const qs = query.toString();
+  return apiFetch('GET', `/explainability${qs ? `?${qs}` : ''}`);
+}
+
+/**
  * GET /api/security/trust-scores — Entity-level trust profiles & scoring breakdown
  * @param {object} params
  */
@@ -185,6 +201,71 @@ export async function updateIncident(id, data = {}) {
  */
 export async function addIncidentNote(id, content) {
   return apiFetch('POST', `/incidents/${encodeURIComponent(id)}/notes`, { content });
+}
+
+/**
+ * GET /api/security/critical-incidents/stats — Critical incident response metrics
+ */
+export async function fetchCriticalIncidentStats() {
+  return apiFetch('GET', '/critical-incidents/stats');
+}
+
+/**
+ * POST /api/security/incidents/:id/acknowledge — Acknowledge 60-second Honeypot diversion countdown
+ * Stops the automatic diversion countdown immediately.
+ * Authorized for Client Admin and Client Analyst.
+ * @param {string} id
+ */
+export async function acknowledgeIncident(id) {
+  return apiFetch('POST', `/incidents/${encodeURIComponent(id)}/acknowledge`);
+}
+
+/**
+ * POST /api/security/incidents/:id/block-account — Manual account block
+ * Authorized for Client Admin only.
+ * @param {string} id
+ * @param {object} payload { reason, duration_hours, is_permanent }
+ */
+export async function blockIncidentAccount(id, payload = {}) {
+  return apiFetch('POST', `/incidents/${encodeURIComponent(id)}/block-account`, payload);
+}
+
+/**
+ * POST /api/security/incidents/:id/unblock-account — Manual account unblock
+ * Authorized for Client Admin only.
+ * @param {string} id
+ * @param {object} payload { reason }
+ */
+export async function unblockIncidentAccount(id, payload = {}) {
+  return apiFetch('POST', `/incidents/${encodeURIComponent(id)}/unblock-account`, payload);
+}
+
+/**
+ * POST /api/security/incidents/:id/divert-honeypot — Manual Honeypot Diversion
+ * Authorized for Client Admin and Security Analyst.
+ * @param {string} id
+ * @param {object} payload { reason, session_id }
+ */
+export async function divertIncidentToHoneypot(id, payload = {}) {
+  return apiFetch('POST', `/incidents/${encodeURIComponent(id)}/divert-honeypot`, payload);
+}
+
+/**
+ * POST /api/security/incidents/:id/release-honeypot — Release target account from Honeypot
+ * Authorized for Client Admin and Security Analyst.
+ * @param {string} id
+ * @param {object} payload { reason, session_id }
+ */
+export async function releaseIncidentHoneypot(id, payload = {}) {
+  return apiFetch('POST', `/incidents/${encodeURIComponent(id)}/release-honeypot`, payload);
+}
+
+/**
+ * GET /api/security/incidents/:id/responses — ERP response audit history
+ * @param {string} id
+ */
+export async function fetchIncidentResponses(id) {
+  return apiFetch('GET', `/incidents/${encodeURIComponent(id)}/responses`);
 }
 
 /**
@@ -397,4 +478,179 @@ export async function fetchInvestigationNotes(eventId) {
 export async function fetchEventTimeline(eventId) {
   return apiFetch('GET', `/events/${encodeURIComponent(eventId)}/timeline`);
 }
+
+// ===========================================================================
+// PHASE 3: SOC OPERATIONS, COLLABORATION & GOVERNANCE APIS
+// ===========================================================================
+
+// ---- 1. Analyst Feedback ----
+export async function submitAnalystFeedback(payload) {
+  return apiFetch('POST', '/feedback', payload);
+}
+
+export async function fetchAnalystFeedback(params = {}) {
+  const query = new URLSearchParams();
+  if (params.verdict) query.set('verdict', params.verdict);
+  if (params.limit) query.set('limit', params.limit);
+  const qStr = query.toString();
+  return apiFetch('GET', `/feedback${qStr ? `?${qStr}` : ''}`);
+}
+
+// ---- 2. Global Attack Timeline ----
+export async function fetchGlobalTimeline(params = {}) {
+  const query = new URLSearchParams();
+  if (params.website_id) query.set('website_id', params.website_id);
+  if (params.severity) query.set('severity', params.severity);
+  if (params.event_type) query.set('event_type', params.event_type);
+  if (params.date_from) query.set('date_from', params.date_from);
+  if (params.date_to) query.set('date_to', params.date_to);
+  if (params.limit) query.set('limit', params.limit);
+  const qStr = query.toString();
+  return apiFetch('GET', `/timeline${qStr ? `?${qStr}` : ''}`);
+}
+
+// ---- 3. Security Reports ----
+export async function fetchReportSummary(params = {}) {
+  const query = new URLSearchParams();
+  if (params.time_window) query.set('time_window', params.time_window);
+  const qStr = query.toString();
+  return apiFetch('GET', `/reports/summary${qStr ? `?${qStr}` : ''}`);
+}
+
+// ---- 4. Threat Notifications ----
+export async function fetchThreatNotifications(params = {}) {
+  const query = new URLSearchParams();
+  if (params.unread_only) query.set('unread_only', params.unread_only);
+  if (params.limit) query.set('limit', params.limit);
+  const qStr = query.toString();
+  return apiFetch('GET', `/notifications${qStr ? `?${qStr}` : ''}`);
+}
+
+export async function markNotificationRead(id) {
+  return apiFetch('PATCH', `/notifications/${encodeURIComponent(id)}/read`);
+}
+
+// ---- 5. Security Policies ----
+export async function fetchSecurityPolicies() {
+  return apiFetch('GET', '/policies');
+}
+
+export async function updateSecurityPolicies(policies) {
+  return apiFetch('PUT', '/policies', policies);
+}
+
+// ===========================================================================
+// PHASE 4: HONEYPOT DECEPTION & ENTITY RISK APIS
+// ===========================================================================
+
+// ---- 1. Honeypot Deception & Management ----
+export async function fetchHoneypotDecoys() {
+  return apiFetch('GET', '/honeypot/decoys');
+}
+
+export async function fetchHoneypotStatus() {
+  return apiFetch('GET', '/honeypot/status');
+}
+
+export async function fetchHoneypotSessions(params = {}) {
+  const query = new URLSearchParams();
+  if (params.status) query.set('status', params.status);
+  if (params.website_id) query.set('website_id', params.website_id);
+  if (params.search) query.set('search', params.search);
+  if (params.limit) query.set('limit', params.limit);
+  if (params.offset) query.set('offset', params.offset);
+  const qStr = query.toString();
+  return apiFetch('GET', `/honeypot/sessions${qStr ? `?${qStr}` : ''}`);
+}
+
+export async function fetchHoneypotSessionDetail(sessionId) {
+  return apiFetch('GET', `/honeypot/sessions/${encodeURIComponent(sessionId)}`);
+}
+
+export async function createHoneypotSession(payload = {}) {
+  return apiFetch('POST', '/honeypot/sessions', payload);
+}
+
+export async function terminateHoneypotSession(sessionId, payload = {}) {
+  return apiFetch('POST', `/honeypot/sessions/${encodeURIComponent(sessionId)}/terminate`, payload);
+}
+
+export async function releaseHoneypotSession(sessionId, payload = {}) {
+  return apiFetch('POST', `/honeypot/sessions/${encodeURIComponent(sessionId)}/release`, payload);
+}
+
+export async function recordHoneypotActivity(payload = {}) {
+  return apiFetch('POST', '/honeypot/activities', payload);
+}
+
+export async function fetchHoneypotConfig() {
+  return apiFetch('GET', '/honeypot/config');
+}
+
+export async function updateHoneypotConfig(payload = {}) {
+  return apiFetch('PUT', '/honeypot/config', payload);
+}
+
+export async function exportHoneypotEvidence(sessionId) {
+  return apiFetch('GET', `/honeypot/sessions/${encodeURIComponent(sessionId)}/export`);
+}
+
+export async function fetchDecoyData(moduleName) {
+  const query = moduleName ? `?module=${encodeURIComponent(moduleName)}` : '';
+  return apiFetch('GET', `/honeypot/decoy/data${query}`);
+}
+
+export async function simulateDecoyAction(payload = {}) {
+  return apiFetch('POST', '/honeypot/decoy/action', payload);
+}
+
+export async function fetchHoneypotInteractions(params = {}) {
+  const query = new URLSearchParams();
+  if (params.limit) query.set('limit', params.limit);
+  const qStr = query.toString();
+  return apiFetch('GET', `/honeypot/interactions${qStr ? `?${qStr}` : ''}`);
+}
+
+export async function simulateHoneypotHit(payload = {}) {
+  return apiFetch('POST', '/honeypot/simulate-hit', payload);
+}
+
+// ---- 2. Entity Risk Profiling ----
+export async function fetchEntityRiskProfiles(params = {}) {
+  const query = new URLSearchParams();
+  if (params.entity_type) query.set('entity_type', params.entity_type);
+  if (params.search) query.set('search', params.search);
+  if (params.risk_level) query.set('risk_level', params.risk_level);
+  if (params.limit) query.set('limit', params.limit);
+  const qStr = query.toString();
+  return apiFetch('GET', `/entity-profiles${qStr ? `?${qStr}` : ''}`);
+}
+
+export async function fetchEntityHistory(entityIdentifier) {
+  return apiFetch('GET', `/entity-profiles/${encodeURIComponent(entityIdentifier)}/history`);
+}
+
+// ===========================================================================
+// PHASE 5: AUTOMATED DECISION & RESPONSE APIS
+// ===========================================================================
+
+export async function fetchResponseActions(params = {}) {
+  const query = new URLSearchParams();
+  if (params.status) query.set('status', params.status);
+  if (params.action_type) query.set('action_type', params.action_type);
+  if (params.limit) query.set('limit', params.limit);
+  const qStr = query.toString();
+  return apiFetch('GET', `/response-actions${qStr ? `?${qStr}` : ''}`);
+}
+
+export async function submitResponseAction(payload) {
+  return apiFetch('POST', '/response-actions', payload);
+}
+
+export async function reviewResponseAction(id, { decision, admin_notes }) {
+  return apiFetch('POST', `/response-actions/${encodeURIComponent(id)}/review`, { decision, admin_notes });
+}
+
+
+
 

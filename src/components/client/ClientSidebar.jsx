@@ -12,6 +12,7 @@ import {
   Users,
   GitCommit,
   Flame,
+  Crosshair,
   Flag,
   Ban,
   Shield,
@@ -50,10 +51,10 @@ export default function ClientSidebar({ collapsed }) {
       items: [
         { to: '/security/behaviour', label: 'Behaviour Analysis', icon: Brain },
         { to: '/security/trust-scores', label: 'Trust Scores', icon: Gauge },
-        { to: '/security/explainability', label: 'SHAP Explainability', icon: Sparkles, comingSoon: true },
-        { to: '/security/users', label: 'Entity Profiles', icon: Users, comingSoon: true },
-        { to: '/security/timeline', label: 'Attack Timeline', icon: GitCommit, comingSoon: true },
-        { to: '/security/honeypot', label: 'Honeypot Deception', icon: Flame, comingSoon: true },
+        { to: '/security/explainability', label: 'AI Explainability', icon: Sparkles },
+        { to: '/security/users', label: 'Entity Profiles', icon: Users },
+        { to: '/security/timeline', label: 'Attack Timeline', icon: GitCommit },
+        { to: '/security/honeypot', label: 'Honeypot Management', icon: Crosshair },
       ],
     },
     {
@@ -61,16 +62,16 @@ export default function ClientSidebar({ collapsed }) {
       items: [
         { to: '/security/analyst-flags', label: 'Analyst Flags', icon: Flag },
         { to: '/security/blocked-entities', label: 'Blocked Entities', icon: Ban },
-        { to: '/security/response-actions', label: 'Automated Response', icon: Shield, comingSoon: true },
-        { to: '/security/feedback', label: 'Model Evaluation', icon: MessageSquareCheck, comingSoon: true },
+        { to: '/security/response-actions', label: 'Automated Response', icon: Shield },
+        { to: '/security/feedback', label: 'Model Evaluation', icon: MessageSquareCheck },
       ],
     },
     {
       title: 'REPORTS & GOVERNANCE',
       items: [
-        { to: '/security/reports', label: 'Security Reports', icon: FileText, comingSoon: true },
-        { to: '/security/notifications', label: 'Threat Notifications', icon: Bell, comingSoon: true },
-        { to: '/security/policies', label: 'Policy Automation', icon: Sliders, comingSoon: true },
+        { to: '/security/reports', label: 'Security Reports', icon: FileText },
+        { to: '/security/notifications', label: 'Threat Notifications', icon: Bell },
+        { to: '/security/policies', label: 'Policy Automation', icon: Sliders },
       ],
     },
   ];

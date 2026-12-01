@@ -109,21 +109,6 @@ export default function LoginContainer({ mode = 'client' }) {
       if (window.history && window.history.replaceState) {
         window.history.replaceState({}, document.title, window.location.pathname);
       }
-    } else {
-      // Check if an existing session can be restored seamlessly (e.g. Remember Me)
-      (async () => {
-        try {
-          const validToken = await getValidAccessToken();
-          const existingUser = getSessionUser();
-          if (validToken && existingUser) {
-            if (isSuperAdmin && existingUser.role === 'SUPER_ADMIN') {
-              window.location.href = '/super-admin';
-            } else if (!isSuperAdmin && (existingUser.role === 'ADMIN' || existingUser.role === 'ANALYST')) {
-              window.location.href = '/dashboard';
-            }
-          }
-        } catch {}
-      })();
     }
   }, []);
 
@@ -264,6 +249,8 @@ export default function LoginContainer({ mode = 'client' }) {
           const role = data.user.role;
           if (role === 'SUPER_ADMIN') {
             window.location.href = '/super-admin';
+          } else if (role === 'ANALYST') {
+            window.location.href = '/dashboard';
           } else {
             window.location.href = '/dashboard';
           }

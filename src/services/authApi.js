@@ -145,41 +145,113 @@ export function isTokenExpired(token) {
   return (Date.now() / 1000) >= payload.exp;
 }
 
-/**
- * Save authenticated session to storage.
- * Synchronizes across sessionStorage and localStorage for seamless tab resilience.
- */
-/**
- * Save authenticated session to storage.
- * Synchronizes across sessionStorage and localStorage for seamless tab resilience.
- */
-export function saveSession(accessToken, user, rememberEmail = false) {
-  if (accessToken) {
-    sessionStorage.setItem(TOKEN_KEY, accessToken);
-    localStorage.setItem(TOKEN_KEY, accessToken);
+/** Single-flight token refresh mutex to prevent concurrent refresh storms */
+let refreshPromise = null;
+let heartbeatInterval = null;
+let listenersAttached = false;
+
+function handleVisibilityOrFocus() {
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+    return;
   }
-  if (user) {
-    const userStr = JSON.stringify(user);
-    sessionStorage.setItem(USER_KEY, userStr);
-    localStorage.setItem(USER_KEY, userStr);
-  }
-  if (rememberEmail && user?.email) {
-    localStorage.setItem(REMEMBER_KEY, user.email);
+  const token = getAccessToken();
+  if (!token) return;
+  const payload = parseJwtPayload(token);
+  const now = Math.floor(Date.now() / 1000);
+  // If expiring within 3 minutes (180s) or already expired, silently refresh proactively
+  if (!payload?.exp || (payload.exp - now < 180)) {
+    refreshAccessToken().catch(() => {});
   }
 }
 
-/** Retrieve saved access token (checks sessionStorage and falls back to localStorage). */
+/**
+ * Start proactive silent heartbeat to prevent session expiration during inactivity.
+ * Periodically checks token expiration and silently refreshes before it runs out.
+ */
+export function startProactiveHeartbeat() {
+  if (typeof window === 'undefined') return;
+
+  if (!listenersAttached) {
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    listenersAttached = true;
+  }
+
+  if (heartbeatInterval) return;
+
+  // Run every 2 minutes: if access token has < 4 minutes remaining, refresh silently
+  heartbeatInterval = setInterval(() => {
+    const token = getAccessToken();
+    if (!token) {
+      stopProactiveHeartbeat();
+      return;
+    }
+    const payload = parseJwtPayload(token);
+    const now = Math.floor(Date.now() / 1000);
+    if (!payload?.exp || (payload.exp - now < 240)) {
+      refreshAccessToken().catch(() => {});
+    }
+  }, 120000);
+}
+
+/** Stop proactive silent heartbeat and remove listeners. */
+export function stopProactiveHeartbeat() {
+  if (heartbeatInterval) {
+    clearInterval(heartbeatInterval);
+    heartbeatInterval = null;
+  }
+  if (listenersAttached && typeof window !== 'undefined') {
+    window.removeEventListener('focus', handleVisibilityOrFocus);
+    document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+    listenersAttached = false;
+  }
+}
+
+/**
+ * Save authenticated session to storage.
+ * Saves to both sessionStorage and localStorage to support session persistence
+ * across page reloads, tab navigation, and browser restarts until manual logout.
+ * Remember Me persists the email address to localStorage.
+ */
+export function saveSession(accessToken, user, rememberEmail = false) {
+  if (accessToken) {
+    try {
+      sessionStorage.setItem(TOKEN_KEY, accessToken);
+      localStorage.setItem(TOKEN_KEY, accessToken);
+    } catch {}
+  }
+  if (user) {
+    try {
+      sessionStorage.setItem(USER_KEY, JSON.stringify(user));
+      localStorage.setItem(USER_KEY, JSON.stringify(user));
+    } catch {}
+  }
+  if (rememberEmail && user?.email) {
+    try {
+      localStorage.setItem(REMEMBER_KEY, user.email);
+    } catch {}
+  }
+  startProactiveHeartbeat();
+}
+
+/** Retrieve saved access token (checks sessionStorage then localStorage). */
 export function getAccessToken() {
-  const token = sessionStorage.getItem(TOKEN_KEY) || localStorage.getItem(TOKEN_KEY);
+  let token = null;
+  try {
+    token = sessionStorage.getItem(TOKEN_KEY) || localStorage.getItem(TOKEN_KEY);
+  } catch {}
   if (!token || token === 'null' || token === 'undefined') {
     return null;
   }
   return token;
 }
 
-/** Retrieve saved user object without destroying session on transient read. */
+/** Retrieve saved user object from active session (checks sessionStorage then localStorage). */
 export function getSessionUser() {
-  const raw = sessionStorage.getItem(USER_KEY) || localStorage.getItem(USER_KEY);
+  let raw = null;
+  try {
+    raw = sessionStorage.getItem(USER_KEY) || localStorage.getItem(USER_KEY);
+  } catch {}
   if (!raw || raw === 'null' || raw === 'undefined') return null;
   try {
     const user = JSON.parse(raw);
@@ -192,16 +264,16 @@ export function getSessionUser() {
   }
 }
 
-/** Clear session across all storage. */
+/** Clear session across all storage and terminate active heartbeat. */
 export function clearSession() {
-  sessionStorage.removeItem(TOKEN_KEY);
-  sessionStorage.removeItem(USER_KEY);
-  localStorage.removeItem(TOKEN_KEY);
-  localStorage.removeItem(USER_KEY);
+  stopProactiveHeartbeat();
+  try {
+    sessionStorage.removeItem(TOKEN_KEY);
+    sessionStorage.removeItem(USER_KEY);
+    localStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(USER_KEY);
+  } catch {}
 }
-
-/** Single-flight token refresh mutex to prevent concurrent refresh storms */
-let refreshPromise = null;
 
 /**
  * Silently refresh the access token via the HttpOnly refresh token cookie.
@@ -252,7 +324,7 @@ export async function refreshAccessToken() {
 
 /**
  * Returns a guaranteed valid access token.
- * Proactively refreshes the token if it is expired or expiring within 60 seconds.
+ * Proactively refreshes the token if it is expired or expiring within 120 seconds.
  */
 export async function getValidAccessToken() {
   const token = getAccessToken();
@@ -262,11 +334,11 @@ export async function getValidAccessToken() {
 
   const payload = parseJwtPayload(token);
   const now = Math.floor(Date.now() / 1000);
-  const isExpiringSoon = payload?.exp ? (payload.exp - now < 60) : isTokenExpired(token);
+  const isExpiringSoon = payload?.exp ? (payload.exp - now < 120) : isTokenExpired(token);
 
   if (isExpiringSoon) {
     const refreshedToken = await refreshAccessToken();
-    return refreshedToken || token;
+    return refreshedToken || (isTokenExpired(token) ? null : token);
   }
 
   return token;
@@ -278,6 +350,7 @@ export async function getValidAccessToken() {
  * then clears all client-side session storage.
  */
 export async function logoutRequest() {
+  stopProactiveHeartbeat();
   try {
     await fetch(`${BASE}/logout`, {
       method: 'POST',
@@ -296,6 +369,7 @@ export async function logoutRequest() {
  * and clear the local session. keepalive lets the request finish across the redirect.
  */
 export function signOut() {
+  stopProactiveHeartbeat();
   const token = getAccessToken();
   if (token) {
     fetch(`${BASE}/logout`, {
@@ -322,5 +396,14 @@ export function isAuthenticated() {
   const token = getAccessToken();
   const user = getSessionUser();
   return Boolean(token && user && !isTokenExpired(token));
+}
+
+// Auto-start heartbeat if a valid session is already present on module load
+if (typeof window !== 'undefined') {
+  try {
+    if (getAccessToken()) {
+      startProactiveHeartbeat();
+    }
+  } catch {}
 }
 

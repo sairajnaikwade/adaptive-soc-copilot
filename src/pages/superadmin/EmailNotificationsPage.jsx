@@ -5,12 +5,13 @@
  * Configure platform email delivery and notification behavior.
  * SECURITY: SMTP password/API secrets are NEVER displayed.
  */
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Mail, CheckCircle, AlertCircle, Bell, FileText,
   Eye, Edit2, Send, RotateCcw, Save, Server,
 } from 'lucide-react';
 import SuperAdminLayout from '../../components/superadmin/SuperAdminLayout';
+import { fetchEmailStatus, savePlatformSettings, fetchPlatformSettings } from '../../services/superAdminApi';
 
 /* ─── Stubs — replace with API calls when backend is ready ─── */
 const EMAIL_STATUS = {
@@ -77,6 +78,7 @@ function SettingRow({ label, description, control }) {
 }
 
 export default function EmailNotificationsPage() {
+  const [emailStatus, setEmailStatus] = useState(EMAIL_STATUS);
   const [notifs, setNotifs] = useState({
     loginOtp:     true,
     passwordReset: true,
@@ -87,16 +89,40 @@ export default function EmailNotificationsPage() {
   const [toast,    setToast]    = useState(null);
   const [savedNot, setSavedNot] = useState(false);
 
+  useEffect(() => {
+    async function loadData() {
+      try {
+        const [statRes, setRes] = await Promise.all([
+          fetchEmailStatus(),
+          fetchPlatformSettings(),
+        ]);
+        if (statRes.success && statRes.email_status) {
+          setEmailStatus(statRes.email_status);
+        }
+        if (setRes.success && setRes.settings?.email_notifications) {
+          setNotifs(prev => ({ ...prev, ...setRes.settings.email_notifications }));
+        }
+      } catch (e) {
+        console.error('Failed to load email notification status:', e);
+      }
+    }
+    loadData();
+  }, []);
+
   function showToast(msg, type = 'success') {
     setToast({ msg, type });
     setTimeout(() => setToast(null), 3000);
   }
 
-  function saveNotifications() {
-    /* TODO: API call */
-    setSavedNot(true);
-    setTimeout(() => setSavedNot(false), 3000);
-    showToast('Notification preferences saved.');
+  async function saveNotifications() {
+    try {
+      await savePlatformSettings('email_notifications', notifs);
+      setSavedNot(true);
+      setTimeout(() => setSavedNot(false), 3000);
+      showToast('Notification preferences saved to database.');
+    } catch {
+      showToast('Failed to save email preferences.', 'error');
+    }
   }
 
   return (
@@ -115,19 +141,21 @@ export default function EmailNotificationsPage() {
           <div className="sa-email-status-grid">
             <div className="sa-email-stat-item">
               <span className="sa-email-stat-label">Provider</span>
-              <span className="sa-email-stat-val">{EMAIL_STATUS.provider}</span>
+              <span className="sa-email-stat-val">{emailStatus.provider}</span>
             </div>
             <div className="sa-email-stat-item">
               <span className="sa-email-stat-label">Connection</span>
-              <span className="sa-badge green"><CheckCircle size={10} style={{ display: 'inline' }} /> {EMAIL_STATUS.status}</span>
+              <span className={`sa-badge ${emailStatus.status === 'Connected' ? 'green' : 'amber'}`}>
+                <CheckCircle size={10} style={{ display: 'inline' }} /> {emailStatus.status}
+              </span>
             </div>
             <div className="sa-email-stat-item">
               <span className="sa-email-stat-label">Sender Email</span>
-              <span className="sa-mono" style={{ fontSize: 12 }}>{EMAIL_STATUS.senderEmail}</span>
+              <span className="sa-mono" style={{ fontSize: 12 }}>{emailStatus.senderEmail}</span>
             </div>
             <div className="sa-email-stat-item">
               <span className="sa-email-stat-label">Last Checked</span>
-              <span style={{ fontSize: 12 }}>{EMAIL_STATUS.lastChecked}</span>
+              <span style={{ fontSize: 12 }}>{emailStatus.lastChecked}</span>
             </div>
           </div>
         </div>
@@ -137,23 +165,23 @@ export default function EmailNotificationsPage() {
           <SectionHeader title="Email Configuration" sub="SMTP server settings. Credentials are managed via server environment variables." />
           <div className="sa-setting-row">
             <div className="sa-setting-info"><span className="sa-setting-label">SMTP Host</span></div>
-            <div className="sa-setting-control"><input className="sa-input" value={EMAIL_STATUS.host} disabled aria-label="SMTP host (server env)" /></div>
+            <div className="sa-setting-control"><input className="sa-input" value={emailStatus.host} disabled aria-label="SMTP host (server env)" /></div>
           </div>
           <div className="sa-setting-row">
             <div className="sa-setting-info"><span className="sa-setting-label">SMTP Port</span></div>
-            <div className="sa-setting-control"><input className="sa-input" value={EMAIL_STATUS.port} disabled aria-label="SMTP port (server env)" style={{ width: 110 }} /></div>
+            <div className="sa-setting-control"><input className="sa-input" value={emailStatus.port} disabled aria-label="SMTP port (server env)" style={{ width: 110 }} /></div>
           </div>
           <div className="sa-setting-row">
             <div className="sa-setting-info"><span className="sa-setting-label">SMTP Username</span></div>
-            <div className="sa-setting-control"><input className="sa-input" value={EMAIL_STATUS.username} disabled aria-label="SMTP username (server env)" /></div>
+            <div className="sa-setting-control"><input className="sa-input" value={emailStatus.username} disabled aria-label="SMTP username (server env)" /></div>
           </div>
           <div className="sa-setting-row">
             <div className="sa-setting-info"><span className="sa-setting-label">Sender Name</span></div>
-            <div className="sa-setting-control"><input className="sa-input" value={EMAIL_STATUS.senderName} disabled aria-label="Sender name (server env)" /></div>
+            <div className="sa-setting-control"><input className="sa-input" value={emailStatus.senderName} disabled aria-label="Sender name (server env)" /></div>
           </div>
           <div className="sa-setting-row">
             <div className="sa-setting-info"><span className="sa-setting-label">Sender Email</span></div>
-            <div className="sa-setting-control"><input className="sa-input" value={EMAIL_STATUS.senderEmail} disabled aria-label="Sender email (server env)" /></div>
+            <div className="sa-setting-control"><input className="sa-input" value={emailStatus.senderEmail} disabled aria-label="Sender email (server env)" /></div>
           </div>
           <div className="sa-setting-row">
             <div className="sa-setting-info">

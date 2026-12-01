@@ -6,7 +6,7 @@
  * UI-complete with local data structure ready for backend connection.
  * No passwords or secrets are displayed.
  */
-import React, { useState, useMemo } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   AlertCircle, Clock, CheckCircle, Loader,
   Search, X, Eye, Flag, StickyNote, Inbox,
@@ -14,6 +14,7 @@ import {
 import SuperAdminLayout from '../../components/superadmin/SuperAdminLayout';
 import SortableTh from '../../components/common/SortableTh';
 import { useSortableData } from '../../hooks/useSortableData';
+import { fetchSupportRequests, updateSupportRequest } from '../../services/superAdminApi';
 
 // Column sort accessors for values that need converting before comparison
 const TABLE_SORT_ACCESSORS = {
@@ -157,17 +158,38 @@ function RequestDrawer({ req, onClose, onUpdateStatus, onUpdatePriority, onAddNo
 }
 
 export default function SupportRequestsPage() {
-  const [requests,    setRequests]    = useState(MOCK_REQUESTS);
+  const [requests,    setRequests]    = useState([]);
+  const [loading,     setLoading]     = useState(true);
   const [search,      setSearch]      = useState('');
   const [filterCat,   setFilterCat]   = useState('All');
   const [filterPri,   setFilterPri]   = useState('All');
   const [filterStat,  setFilterStat]  = useState('All');
   const [selected,    setSelected]    = useState(null);
 
+  async function loadData() {
+    setLoading(true);
+    try {
+      const res = await fetchSupportRequests();
+      if (res.success && res.requests) {
+        setRequests(res.requests.length > 0 ? res.requests : MOCK_REQUESTS);
+      } else {
+        setRequests(MOCK_REQUESTS);
+      }
+    } catch {
+      setRequests(MOCK_REQUESTS);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    loadData();
+  }, []);
+
   const open       = requests.filter(r => r.status === 'Open').length;
   const inProgress = requests.filter(r => r.status === 'In Progress').length;
-  const highPri    = requests.filter(r => r.priority === 'High').length;
-  const resolved   = requests.filter(r => r.status === 'Resolved').length;
+  const highPri    = requests.filter(r => r.priority === 'High' || r.priority === 'Critical').length;
+  const resolved   = requests.filter(r => r.status === 'Resolved' || r.status === 'Closed').length;
 
   const filtered = useMemo(() => {
     let r = requests;
@@ -181,9 +203,23 @@ export default function SupportRequestsPage() {
     return r;
   }, [requests, search, filterCat, filterPri, filterStat]);
 
-  function updateStatus(id, status)     { setRequests(prev => prev.map(r => r.id === id ? { ...r, status   } : r)); if (selected?.id === id) setSelected(p => ({ ...p, status   })); }
-  function updatePriority(id, priority) { setRequests(prev => prev.map(r => r.id === id ? { ...r, priority } : r)); if (selected?.id === id) setSelected(p => ({ ...p, priority })); }
-  function addNote(id, note)            { setRequests(prev => prev.map(r => r.id === id ? { ...r, notes: [...r.notes, note] } : r)); if (selected?.id === id) setSelected(p => ({ ...p, notes: [...p.notes, note] })); }
+  async function updateStatus(id, status) {
+    setRequests(prev => prev.map(r => r.id === id ? { ...r, status } : r));
+    if (selected?.id === id) setSelected(p => ({ ...p, status }));
+    try { await updateSupportRequest(id, { status }); } catch (e) { console.error(e); }
+  }
+
+  async function updatePriority(id, priority) {
+    setRequests(prev => prev.map(r => r.id === id ? { ...r, priority } : r));
+    if (selected?.id === id) setSelected(p => ({ ...p, priority }));
+    try { await updateSupportRequest(id, { priority }); } catch (e) { console.error(e); }
+  }
+
+  async function addNote(id, note) {
+    setRequests(prev => prev.map(r => r.id === id ? { ...r, notes: [...r.notes, note] } : r));
+    if (selected?.id === id) setSelected(p => ({ ...p, notes: [...p.notes, note] }));
+    try { await updateSupportRequest(id, { note }); } catch (e) { console.error(e); }
+  }
 
   const { sorted: sortedRows, sort: tableSort, toggleSort: toggleTableSort } = useSortableData(filtered, TABLE_SORT_ACCESSORS);
 

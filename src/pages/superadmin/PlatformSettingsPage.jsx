@@ -13,12 +13,13 @@
  *
  * Validation enforces safe bounds (e.g. OTP expiry min 1 min, OTP attempts 1-10).
  */
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Globe, Shield, KeyRound, Timer, Lock, Bell,
   CheckCircle, AlertCircle, RotateCcw, Save,
 } from 'lucide-react';
 import SuperAdminLayout from '../../components/superadmin/SuperAdminLayout';
+import { fetchPlatformSettings, savePlatformSettings } from '../../services/superAdminApi';
 
 /* ─── Default values matching backend .env defaults ─── */
 const DEFAULTS = {
@@ -187,6 +188,24 @@ export default function PlatformSettingsPage() {
   const [toast, setToast] = useState(null);
   const [saved, setSaved] = useState({});
 
+  useEffect(() => {
+    async function loadSettings() {
+      try {
+        const res = await fetchPlatformSettings();
+        if (res.success && res.settings) {
+          let merged = { ...DEFAULTS };
+          Object.values(res.settings).forEach(sec => {
+            if (sec && typeof sec === 'object') merged = { ...merged, ...sec };
+          });
+          setVals(merged);
+        }
+      } catch (e) {
+        console.error('Failed to load settings:', e);
+      }
+    }
+    loadSettings();
+  }, []);
+
   function set(key, value) { setVals(p => ({ ...p, [key]: value })); setErrs(p => { const n = { ...p }; delete n[key]; return n; }); }
 
   function showToast(msg, type = 'success') {
@@ -194,17 +213,21 @@ export default function PlatformSettingsPage() {
     setTimeout(() => setToast(null), 3000);
   }
 
-  function saveSection(section, validate) {
+  async function saveSection(section, validate) {
     const newErrs = validate ? validate(vals) : {};
     if (Object.keys(newErrs).length > 0) {
       setErrs(newErrs);
       showToast('Please fix validation errors before saving.', 'error');
       return;
     }
-    /* TODO: call API — e.g. await savePlatformSettings(section, vals) */
-    setSaved(p => ({ ...p, [section]: true }));
-    setTimeout(() => setSaved(p => { const n = { ...p }; delete n[section]; return n; }), 3000);
-    showToast('Changes saved successfully.');
+    try {
+      await savePlatformSettings(section, vals);
+      setSaved(p => ({ ...p, [section]: true }));
+      setTimeout(() => setSaved(p => { const n = { ...p }; delete n[section]; return n; }), 3000);
+      showToast('Changes saved successfully to database.');
+    } catch {
+      showToast('Failed to persist settings.', 'error');
+    }
   }
 
   function resetSection(section) {

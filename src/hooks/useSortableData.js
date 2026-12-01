@@ -9,8 +9,8 @@ const ISO_DATE = /^\d{4}-\d{2}-\d{2}[T ]/;
 const NO_ACCESSORS = Object.freeze({});
 const NUMERIC = /^-?\d+(\.\d+)?$/;
 
-/** Rank used wherever severity is sorted, so CRITICAL > HIGH > MEDIUM > LOW (not alphabetical). */
-export const SEVERITY_RANK = { CRITICAL: 4, HIGH: 3, MEDIUM: 2, LOW: 1 };
+/** Rank used wherever severity is sorted, so CRITICAL > HIGH > MEDIUM > LOW > INFO (not alphabetical). */
+export const SEVERITY_RANK = { CRITICAL: 4, HIGH: 3, MEDIUM: 2, LOW: 1, INFO: 0 };
 
 function normalize(value) {
   if (value === null || value === undefined || value === '') return null;

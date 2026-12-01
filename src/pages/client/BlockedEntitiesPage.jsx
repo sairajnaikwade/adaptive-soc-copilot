@@ -161,7 +161,7 @@ export default function BlockedEntitiesPage() {
         setUnblockReason('');
         setActionMsg({
           type: 'success',
-          text: `${entityName} unblock authorized.${syncStatus === 'REVOKED' ? ' Confirmed & deactivated in ERP.' : syncStatus === 'UNSUPPORTED' ? ' Deactivated in SOC (ERP webhook unsupported).' : ' Registered in SOC (ERP sync pending).' }`,
+          text: `${entityName} unblock authorized.${syncStatus === 'REVOKED' ? ' Confirmed & deactivated in ERP.' : syncStatus === 'UNSUPPORTED' ? ' Deactivated in SOC (ERP webhook unsupported).' : ' Registered in SOC (ERP sync pending).'}`,
         });
         loadBlockedEntities();
       } else {
@@ -252,8 +252,8 @@ export default function BlockedEntitiesPage() {
   // Computed KPI Metrics
   const stats = useMemo(() => {
     const total = blocks.length;
-    const activeIps = blocks.filter((b) => b.target_type === 'IP' && b.enforcement_status === 'ACTIVE').length;
-    const activeAccounts = blocks.filter((b) => b.target_type === 'ACCOUNT' && b.enforcement_status === 'ACTIVE').length;
+    const activeIps = blocks.filter((b) => b.target_type === 'IP' && (b.enforcement_status === 'ACTIVE' || b.enforcement_status === 'BLOCKED')).length;
+    const activeAccounts = blocks.filter((b) => b.target_type === 'ACCOUNT' && (b.enforcement_status === 'ACTIVE' || b.enforcement_status === 'BLOCKED')).length;
     const unblocked = blocks.filter((b) => b.enforcement_status === 'UNBLOCKED').length;
     const expired = blocks.filter((b) => b.enforcement_status === 'EXPIRED').length;
     const syncIssues = blocks.filter((b) => ['PENDING_SYNC', 'SYNC_FAILED', 'REVOKE_PENDING', 'REVOKE_FAILED'].includes(b.sync_status)).length;
@@ -496,7 +496,7 @@ export default function BlockedEntitiesPage() {
                 ) : (
                   blocks.map((block) => {
                     const isIP = block.target_type === 'IP';
-                    const isActive = block.enforcement_status === 'ACTIVE';
+                    const isActive = block.enforcement_status === 'ACTIVE' || block.enforcement_status === 'BLOCKED';
                     const isExpired = block.enforcement_status === 'EXPIRED';
                     const isUnblocked = block.enforcement_status === 'UNBLOCKED';
 
@@ -546,9 +546,8 @@ export default function BlockedEntitiesPage() {
                         {/* Enforcement Status */}
                         <td>
                           <span
-                            className={`sec-status-badge ${
-                              isActive ? 'st-active' : isExpired ? 'st-expired' : 'st-unblocked'
-                            }`}
+                            className={`sec-status-badge ${isActive ? 'st-active' : isExpired ? 'st-expired' : 'st-unblocked'
+                              }`}
                             style={{
                               padding: '2px 8px',
                               borderRadius: 6,
@@ -557,12 +556,11 @@ export default function BlockedEntitiesPage() {
                               background: isActive
                                 ? 'rgba(0, 230, 118, 0.12)'
                                 : isExpired
-                                ? 'rgba(255, 176, 32, 0.12)'
-                                : 'rgba(255, 255, 255, 0.05)',
+                                  ? 'rgba(255, 176, 32, 0.12)'
+                                  : 'rgba(255, 255, 255, 0.05)',
                               color: isActive ? '#00FF88' : isExpired ? '#FFB020' : 'var(--sa-text-muted)',
-                              border: `1px solid ${
-                                isActive ? 'rgba(0, 230, 118, 0.3)' : isExpired ? 'rgba(255, 176, 32, 0.3)' : 'rgba(255, 255, 255, 0.1)'
-                              }`,
+                              border: `1px solid ${isActive ? 'rgba(0, 230, 118, 0.3)' : isExpired ? 'rgba(255, 176, 32, 0.3)' : 'rgba(255, 255, 255, 0.1)'
+                                }`,
                             }}
                           >
                             {block.enforcement_status}

@@ -6,7 +6,7 @@
  * All functions return { ok, status, data } consistent with authApi.js.
  */
 
-import { getValidAccessToken, refreshAccessToken, clearSession } from './authApi';
+import { getAccessToken, getValidAccessToken, refreshAccessToken, clearSession } from './authApi';
 
 const BASE = '/api/super-admin';
 
@@ -40,10 +40,11 @@ async function apiFetch(method, path, body, isRetry = false) {
       if (refreshedToken) {
         return await apiFetch(method, path, body, true);
       }
-      // If refresh failed (token expired or revoked), clear session and redirect
-      clearSession();
-      if (typeof window !== 'undefined' && window.location && !window.location.pathname.includes('/login')) {
-        window.location.href = `/super-admin/login?session=expired`;
+      // If session was revoked or expired server-side, refreshAccessToken cleared the session
+      if (!getAccessToken()) {
+        if (typeof window !== 'undefined' && window.location && !window.location.pathname.includes('/login')) {
+          window.location.href = `/super-admin/login?session=expired`;
+        }
       }
     }
 
@@ -212,3 +213,45 @@ export async function fetchAuditLogs({ page = 1, limit = 50, sortBy, order, sear
   if (search && search.trim()) query.append('search', search.trim());
   return apiFetch('GET', `/audit-logs?${query.toString()}`);
 }
+
+// ===========================================================================
+// PHASE 6: PLATFORM HEALTH, SUPPORT, INTEGRATIONS, & SETTINGS APIS
+// ===========================================================================
+
+export async function fetchPlatformHealth() {
+  return apiFetch('GET', '/platform-health');
+}
+
+export async function fetchSupportRequests(params = {}) {
+  const query = new URLSearchParams();
+  if (params.status) query.set('status', params.status);
+  if (params.category) query.set('category', params.category);
+  if (params.priority) query.set('priority', params.priority);
+  const qStr = query.toString();
+  return apiFetch('GET', `/support-requests${qStr ? `?${qStr}` : ''}`);
+}
+
+export async function createSupportRequest(payload) {
+  return apiFetch('POST', '/support-requests', payload);
+}
+
+export async function updateSupportRequest(id, payload) {
+  return apiFetch('PATCH', `/support-requests/${encodeURIComponent(id)}`, payload);
+}
+
+export async function fetchPlatformIntegrations() {
+  return apiFetch('GET', '/integrations');
+}
+
+export async function fetchPlatformSettings() {
+  return apiFetch('GET', '/platform-settings');
+}
+
+export async function savePlatformSettings(category, settings) {
+  return apiFetch('PUT', `/platform-settings/${encodeURIComponent(category)}`, { settings });
+}
+
+export async function fetchEmailStatus() {
+  return apiFetch('GET', '/email-status');
+}
+

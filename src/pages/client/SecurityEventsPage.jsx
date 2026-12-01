@@ -423,6 +423,7 @@ function SecurityEventsView({ initialSearch, initialWebsite }) {
               <option value="HIGH">HIGH</option>
               <option value="MEDIUM">MEDIUM</option>
               <option value="LOW">LOW</option>
+              <option value="INFO">INFO</option>
             </select>
           </div>
 
