@@ -1,0 +1,21 @@
+{
+  "verbose": false,
+  "watch": [
+    "src"
+  ],
+  "ext": "js,json",
+  "ignore": [
+    "src/db/seed.js",
+    "src/db/seeds/**",
+    "src/db/migrations/**",
+    "src/db/migrate*.js",
+    "src/tests/**",
+    "scripts/**",
+    "node_modules/**",
+    "*.log",
+    "*.tmp",
+    ".env*"
+  ],
+  "delay": 1000,
+  "exec": "node src/app.js"
+}

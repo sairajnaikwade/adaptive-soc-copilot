@@ -1,0 +1,178 @@
+/* ============================================
+   SOC CoPilot — Global CSS Variables & Reset
+   ============================================ */
+
+:root {
+  color-scheme: dark;
+
+  /* Color System */
+  --bg-primary: #010506;
+  --bg-secondary: #020a08;
+  --bg-card: rgba(2, 8, 7, 0.95);
+  --bg-input: rgba(1, 6, 5, 0.90);
+  --bg-role-card: rgba(3, 12, 9, 0.85);
+  --bg-role-selected: rgba(0, 50, 25, 0.45);
+
+  --green-primary: #00ff66;
+  --green-bright: #22c55e;
+  --green-mid: #16a34a;
+  --green-dark: #0b8f3f;
+  --green-deeper: #064e2b;
+  --green-glow: rgba(0, 255, 102, 0.18);
+  --green-glow-sm: rgba(0, 255, 102, 0.08);
+
+  --border-subtle: rgba(255, 255, 255, 0.10);
+  --border-green: rgba(0, 255, 102, 0.55);
+  --border-card: rgba(180, 200, 190, 0.18);
+  --border-input: rgba(80, 120, 100, 0.35);
+
+  --text-primary: #f5f5f5;
+  --text-secondary: #9ca3af;
+  --text-muted: #667d72;
+  --text-green: #00ff66;
+  --text-green-bright: #22c55e;
+
+  /* Typography */
+  --font-primary: 'Inter', 'Manrope', system-ui, sans-serif;
+
+  /* Spacing */
+  --radius-card: 26px;
+  --radius-input: 10px;
+  --radius-btn: 10px;
+  --radius-role: 10px;
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html, body {
+  width: 100%;
+  height: 100%;
+  color-scheme: dark;
+}
+
+body {
+  font-family: var(--font-primary);
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+#root {
+  width: 100%;
+  height: 100%;
+}
+
+/* ============================================
+   Global Native Form Control Dark Resets
+   ============================================ */
+input, select, textarea, button {
+  font-family: inherit;
+  color: inherit;
+  font-size: inherit;
+}
+
+input, select, textarea {
+  background-color: var(--bg-input);
+  color: var(--text-primary);
+  border: 1px solid var(--border-input);
+  border-radius: var(--radius-input);
+  outline: none;
+  transition: border-color 0.18s ease, box-shadow 0.18s ease, background-color 0.18s ease;
+}
+
+input::placeholder, textarea::placeholder {
+  color: var(--text-muted);
+  opacity: 1;
+}
+
+input:focus, select:focus, textarea:focus {
+  border-color: rgba(0, 255, 102, 0.45);
+  box-shadow: 0 0 0 3px rgba(0, 255, 102, 0.08), 0 0 14px rgba(0, 255, 102, 0.08);
+}
+
+select {
+  appearance: none;
+  -webkit-appearance: none;
+  -moz-appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8' fill='none'%3E%3Cpath d='M1.5 2L6 6.5L10.5 2' stroke='%2300E676' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 12px center;
+  padding-right: 34px;
+  cursor: pointer;
+}
+
+select option {
+  background-color: #040F09;
+  color: var(--text-primary);
+  padding: 8px 12px;
+}
+
+select option:checked {
+  background-color: #003820;
+  color: var(--green-primary);
+}
+
+select option:disabled {
+  color: var(--text-muted);
+}
+
+input:disabled, select:disabled, textarea:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+/* Scrollbar */
+::-webkit-scrollbar {
+  width: 4px;
+}
+::-webkit-scrollbar-track {
+  background: var(--bg-primary);
+}
+::-webkit-scrollbar-thumb {
+  background: var(--green-deeper);
+  border-radius: 2px;
+}
+
+/* ============================================
+   Keyframe Animations
+   ============================================ */
+
+@keyframes pulseGlow {
+  0%, 100% { opacity: 0.4; }
+  50% { opacity: 0.9; }
+}
+
+@keyframes nodeFlicker {
+  0%, 100% { opacity: 0.3; transform: scale(1); }
+  50% { opacity: 1; transform: scale(1.4); }
+}
+
+@keyframes radarSweep {
+  0% { transform: rotate(0deg); }
+  100% { transform: rotate(360deg); }
+}
+
+@keyframes floatUp {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-6px); }
+}
+
+@keyframes glowPulse {
+  0%, 100% { box-shadow: 0 0 20px rgba(0, 255, 102, 0.1); }
+  50% { box-shadow: 0 0 35px rgba(0, 255, 102, 0.25); }
+}
+
+@keyframes fadeInUp {
+  from { opacity: 0; transform: translateY(12px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes barGrow {
+  from { height: 0; }
+  to { height: var(--bar-h); }
+}
