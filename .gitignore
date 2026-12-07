@@ -1,24 +1,41 @@
-# Logs
-logs
+# Dependencies
+node_modules/
+
+# Environment variables and secrets — NEVER commit
+.env
+.env.*
+!.env.example
+
+# Build outputs
+dist/
+dist-ssr/
+*.local
+
+# Python / ML runtime artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+*.joblib
+
+# Logs & temporary files
+logs/
 *.log
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
-lerna-debug.log*
 
-node_modules
-dist
-dist-ssr
-*.local
+# Database files, dumps & backups
+*.sql.bak
+*.dump
+*.backup
+pgdata/
 
-# Editor directories and files
+# Editor & OS files
 .vscode/*
 !.vscode/extensions.json
-.idea
+.idea/
 .DS_Store
-*.suo
-*.ntvs*
-*.njsproj
-*.sln
-*.sw?
+Thumbs.db
